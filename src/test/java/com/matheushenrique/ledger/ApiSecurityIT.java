@@ -106,7 +106,7 @@ class ApiSecurityIT {
         String ana = openAccount(bankA, "52998224725");
         String bia = openAccount(bankA, "11222333000181");
         String deposit = idOf(deposit(bankA, ana, 1_000));
-        HttpResponse<String> transfer = call(bankA, "POST", "/v1/transfers", transferBody(ana, bia, 100), "isolamento-1");
+        HttpResponse<String> transfer = call(bankA, "POST", "/v1/transfers", transferBody(ana, bia, 100), "isolamento-0001");
         assertThat(transfer.statusCode()).as(transfer.body()).isEqualTo(201);
         String transferId = idOf(transfer);
 
@@ -118,7 +118,7 @@ class ApiSecurityIT {
         assertThat(call(bankB, "GET", "/v1/transfers/" + transferId, null).statusCode()).isEqualTo(404);
 
         String carla = openAccount(bankB, "39053344705");
-        HttpResponse<String> steal = call(bankB, "POST", "/v1/transfers", transferBody(ana, carla, 100), "roubo-1");
+        HttpResponse<String> steal = call(bankB, "POST", "/v1/transfers", transferBody(ana, carla, 100), "roubo-0001");
         assertThat(steal.statusCode()).as(steal.body()).isEqualTo(404);
         assertThat(steal.body()).contains("\"code\":\"account_not_found\"");
         assertThat(call(bankA, "GET", "/v1/accounts/" + ana, null).body()).contains("\"balanceCents\":900");
