@@ -2,10 +2,13 @@ package com.matheushenrique.ledger.api;
 
 import com.matheushenrique.ledger.application.LedgerService;
 import com.matheushenrique.ledger.application.LedgerService.AccountView;
+import com.matheushenrique.ledger.application.LedgerService.LimitsView;
 import com.matheushenrique.ledger.domain.Account;
 import com.matheushenrique.ledger.domain.Money;
+import com.matheushenrique.ledger.domain.TransferLimits;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import java.net.URI;
 import java.time.Instant;
@@ -14,6 +17,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -35,6 +39,21 @@ class AccountController {
         }
     }
 
+    record LimitsRequest(@Positive long dailyCents, @Positive long nightlyCents) {}
+
+    /** usedTonightCents e nightAvailableCents são null fora do horário noturno. */
+    record LimitsResponse(long dailyCents, long nightlyCents, boolean custom, long usedTodayCents,
+                          Long usedTonightCents, long dailyAvailableCents, Long nightAvailableCents) {
+
+        static LimitsResponse of(LimitsView view) {
+            Money dailyLeft = view.limits().daily().minus(view.usedToday());
+            Money nightLeft = view.usedTonight() == null ? null : view.limits().nightly().minus(view.usedTonight());
+            return new LimitsResponse(view.limits().daily().cents(), view.limits().nightly().cents(), view.custom(),
+                view.usedToday().cents(), view.usedTonight() == null ? null : view.usedTonight().cents(),
+                Math.max(0, dailyLeft.cents()), nightLeft == null ? null : Math.max(0, nightLeft.cents()));
+        }
+    }
+
     private final LedgerService ledger;
 
     AccountController(LedgerService ledger) {
@@ -52,5 +71,30 @@ class AccountController {
     AccountResponse get(@PathVariable UUID id) {
         AccountView view = ledger.account(id);
         return AccountResponse.of(view.account(), view.balance());
+    }
+
+    @GetMapping("/{id}/limits")
+    LimitsResponse limits(@PathVariable UUID id) {
+        return LimitsResponse.of(ledger.limits(id));
+    }
+
+    @PutMapping("/{id}/limits")
+    LimitsResponse changeLimits(@PathVariable UUID id, @Valid @RequestBody LimitsRequest request) {
+        TransferLimits limits = new TransferLimits(Money.ofCents(request.dailyCents()), Money.ofCents(request.nightlyCents()));
+        return LimitsResponse.of(ledger.changeLimits(id, limits));
+    }
+
+    @PostMapping("/{id}/block")
+    AccountResponse block(@PathVariable UUID id) {
+        return withBalance(ledger.changeStatus(id, Account.Status.BLOCKED));
+    }
+
+    @PostMapping("/{id}/unblock")
+    AccountResponse unblock(@PathVariable UUID id) {
+        return withBalance(ledger.changeStatus(id, Account.Status.ACTIVE));
+    }
+
+    private AccountResponse withBalance(Account account) {
+        return AccountResponse.of(account, ledger.account(account.id()).balance());
     }
 }

@@ -19,7 +19,7 @@ class LedgerExceptionHandler {
             case ALREADY_REVERSED -> HttpStatus.CONFLICT;
             case INVALID_IDEMPOTENCY_KEY -> HttpStatus.BAD_REQUEST;
             case INVALID_DOCUMENT, INVALID_POSTING, UNBALANCED_ENTRY, INSUFFICIENT_FUNDS, ACCOUNT_BLOCKED,
-                 IDEMPOTENCY_KEY_REUSED -> HttpStatus.UNPROCESSABLE_CONTENT;
+                 IDEMPOTENCY_KEY_REUSED, LIMIT_EXCEEDED, INVALID_LIMITS -> HttpStatus.UNPROCESSABLE_CONTENT;
         };
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, violation.getMessage());
         problem.setTitle(violation.code().name().toLowerCase(Locale.ROOT).replace('_', ' '));

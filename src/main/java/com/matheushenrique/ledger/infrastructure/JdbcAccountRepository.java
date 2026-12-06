@@ -71,6 +71,14 @@ class JdbcAccountRepository implements AccountRepository {
         return Money.ofCents(cents);
     }
 
+    @Override
+    public void updateStatus(UUID accountId, Account.Status status) {
+        jdbc.sql("UPDATE accounts SET status = :status WHERE id = :id")
+            .param("status", status.name())
+            .param("id", accountId)
+            .update();
+    }
+
     private static Account map(ResultSet rs, int row) throws SQLException {
         String document = rs.getString("document");
         return new Account(

@@ -14,7 +14,9 @@ public final class LedgerRuleViolation extends RuntimeException {
         ALREADY_REVERSED,
         TRANSFER_NOT_FOUND,
         INVALID_IDEMPOTENCY_KEY,
-        IDEMPOTENCY_KEY_REUSED
+        IDEMPOTENCY_KEY_REUSED,
+        LIMIT_EXCEEDED,
+        INVALID_LIMITS
     }
 
     private static final long serialVersionUID = 1L;

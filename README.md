@@ -2,7 +2,7 @@
 
 Razão contábil de contas digitais em **Java 25 + Spring Boot 4**: lançamentos em partida dobrada imutáveis, transferências idempotentes estilo Pix, concorrência segura sobre PostgreSQL e eventos publicados por outbox transacional.
 
-> Status: **em construção** — fases A a C entregues (fundação, razão em partida dobrada, transferências idempotentes). O roadmap abaixo mostra o que já existe e o que vem.
+> Status: **em construção** — fases A a D entregues (fundação, razão em partida dobrada, transferências idempotentes, limites e Pix noturno). O roadmap abaixo mostra o que já existe e o que vem.
 
 ## Por que este projeto
 
@@ -28,7 +28,7 @@ Sistemas de conta digital erram sempre nos mesmos lugares: dinheiro em `double`,
 | A | Fundação: Gradle, Spring Boot 4, Flyway, PostgreSQL 17, Testcontainers, ArchUnit, Docker, CI, scripts de dev | ✅ |
 | B | Contas e lançamentos em partida dobrada | ✅ |
 | C | Transferências com idempotência e teste de concorrência (50 threads, saldo nunca negativo) | ✅ |
-| D | Limites diários e regra de Pix noturno configurável | ⏳ |
+| D | Limites diários e regra de Pix noturno configurável | ✅ |
 | E | Outbox transacional + Kafka (Redpanda no compose) | ⏳ |
 | F | Extrato paginado por cursor e conciliação (débitos = créditos) | ⏳ |
 | G | Segurança (chave de API), OpenAPI/Swagger UI | ⏳ |
@@ -42,6 +42,9 @@ Sistemas de conta digital erram sempre nos mesmos lugares: dinheiro em `double`,
 | `GET` | `/v1/accounts/{id}` | Conta com saldo (`balanceCents` e `balance`) |
 | `POST` | `/v1/transfers` | Transferência entre contas; exige `Idempotency-Key` |
 | `GET` | `/v1/transfers/{id}` | Consulta uma transferência |
+| `GET` | `/v1/accounts/{id}/limits` | Limites diário e noturno, quanto já saiu e quanto resta |
+| `PUT` | `/v1/accounts/{id}/limits` | Define limites próprios (`dailyCents`, `nightlyCents`; noturno ≤ diário) |
+| `POST` | `/v1/accounts/{id}/block` · `/unblock` | Bloqueia/desbloqueia a conta (bloqueada não movimenta) |
 | `POST` | `/v1/entries` | Lançamento manual em partida dobrada (2+ partidas que fecham em zero) |
 | `GET` | `/v1/entries/{id}` | Consulta um lançamento |
 | `POST` | `/v1/entries/{id}/reversal` | Estorna um lançamento (uma vez só) |
@@ -75,7 +78,16 @@ Erros seguem a RFC 9457 com um `code` estável:
 | 400 | `invalid_idempotency_key` (8 a 64 caracteres: letras, números, `. _ : -`) |
 | 404 | `account_not_found`, `entry_not_found`, `transfer_not_found` |
 | 409 | `already_reversed` |
-| 422 | `insufficient_funds`, `unbalanced_entry`, `invalid_posting`, `invalid_document`, `account_blocked`, `idempotency_key_reused` |
+| 422 | `insufficient_funds`, `limit_exceeded`, `invalid_limits`, `unbalanced_entry`, `invalid_posting`, `invalid_document`, `account_blocked`, `idempotency_key_reused` |
+
+### Limites e Pix noturno
+
+Transferências de contas de cliente respeitam dois limites, contados no fuso `America/Sao_Paulo`:
+
+- **Diário** (padrão R$ 5.000,00): soma das saídas desde a meia-noite local.
+- **Noturno** (padrão R$ 1.000,00): das 20:00 às 06:00, como a regra do Pix noturno do Banco Central. A janela cruza a meia-noite: às 02:00 contam as saídas desde as 20:00 da véspera.
+
+Os limites são conferidos com a conta travada, então transferências simultâneas não estouram o teto. Padrões, fuso e horário noturno ficam em `application.yml` (`ledger.limits.*`); cada conta pode ter limites próprios.
 
 ### Como a idempotência e a concorrência funcionam
 
@@ -129,6 +141,7 @@ As portas ficam presas a `127.0.0.1` e podem ser trocadas no `.env`.
 - `DocumentTest`, `JournalEntryTest`, `TransferTest`: CPF/CNPJ, partida dobrada, estorno, saldo de cliente nunca negativo.
 - `LedgerApplicationIT`: aplicação sobe contra PostgreSQL real, migrations aplicadas, readiness inclui o banco, 404 em `problem+json`.
 - `LedgerFlowIT`: depósito, transferência, estorno (e estorno repetido → 409), e o banco recusando `UPDATE` e lançamento desbalanceado feito direto no SQL.
+- `LimitWindowTest`, `TransferLimitsIT`: janelas do dia e da noite (20:00/06:00, virada da meia-noite, dia local ≠ dia UTC) com relógio controlável; 20 transferências simultâneas de R$ 600,00 com limite de R$ 5.000,00 → exatamente 8 passam; limites próprios e conta bloqueada.
 - `TransferConcurrencyIT`: 50 saques simultâneos de R$ 1,00 numa conta com R$ 10,00 → exatamente 10 passam e o saldo termina em zero; 40 transferências cruzadas A↔B sem deadlock; 20 pedidos simultâneos com a mesma chave → uma transferência só.
 
 O CI roda os testes, valida os scripts (ShellCheck e PSScriptAnalyzer) e executa `./dev.sh` de verdade, como no PC.

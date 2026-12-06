@@ -18,4 +18,6 @@ public interface AccountRepository {
     List<Account> lockInIdOrder(Collection<UUID> ids);
 
     Money balanceOf(UUID accountId);
+
+    void updateStatus(UUID accountId, Account.Status status);
 }

@@ -3,17 +3,20 @@ package com.matheushenrique.ledger.application;
 import com.matheushenrique.ledger.domain.Account;
 import com.matheushenrique.ledger.domain.Document;
 import com.matheushenrique.ledger.domain.JournalEntry;
+import com.matheushenrique.ledger.domain.LimitWindow;
 import com.matheushenrique.ledger.domain.LedgerRuleViolation;
 import com.matheushenrique.ledger.domain.LedgerRuleViolation.Code;
 import com.matheushenrique.ledger.domain.Money;
 import com.matheushenrique.ledger.domain.Posting;
 import com.matheushenrique.ledger.domain.Transfer;
+import com.matheushenrique.ledger.domain.TransferLimits;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
@@ -28,15 +31,23 @@ public class LedgerService {
     /** Resultado de uma transferência; replayed indica que a chave já tinha sido usada com o mesmo pedido. */
     public record TransferResult(Transfer transfer, boolean replayed) {}
 
+    /** Limites da conta e quanto já saiu nas janelas atuais; usedTonight é null fora do horário noturno. */
+    public record LimitsView(TransferLimits limits, boolean custom, Money usedToday, Money usedTonight) {}
+
     private final AccountRepository accounts;
     private final EntryRepository entries;
     private final TransferRepository transfers;
+    private final LimitRepository limits;
+    private final LimitSettings limitSettings;
     private final Clock clock;
 
-    public LedgerService(AccountRepository accounts, EntryRepository entries, TransferRepository transfers, Clock clock) {
+    public LedgerService(AccountRepository accounts, EntryRepository entries, TransferRepository transfers,
+                         LimitRepository limits, LimitSettings limitSettings, Clock clock) {
         this.accounts = accounts;
         this.entries = entries;
         this.transfers = transfers;
+        this.limits = limits;
+        this.limitSettings = limitSettings;
         this.clock = clock;
     }
 
@@ -95,7 +106,12 @@ public class LedgerService {
             }
             return new TransferResult(stored.transfer(), true);
         }
-        apply(transfer.toEntry());
+        apply(transfer.toEntry(), locked -> {
+            if (locked.get(from).type() == Account.Type.CUSTOMER) {
+                LimitsView view = limitsOf(from, transfer.id());
+                view.limits().ensureAllows(amount, view.usedToday(), view.usedTonight());
+            }
+        });
         return new TransferResult(transfer, false);
     }
 
@@ -105,7 +121,47 @@ public class LedgerService {
             () -> new LedgerRuleViolation(Code.TRANSFER_NOT_FOUND, "transferência " + id + " não encontrada"));
     }
 
+    @Transactional(readOnly = true)
+    public LimitsView limits(UUID accountId) {
+        accounts.findById(accountId).orElseThrow(() -> accountNotFound(accountId));
+        return limitsOf(accountId, null);
+    }
+
+    @Transactional
+    public LimitsView changeLimits(UUID accountId, TransferLimits newLimits) {
+        Account account = lock(accountId);
+        if (account.type() != Account.Type.CUSTOMER) {
+            throw new LedgerRuleViolation(Code.INVALID_LIMITS, "limites valem só para contas de cliente");
+        }
+        limits.save(accountId, newLimits);
+        return limitsOf(accountId, null);
+    }
+
+    @Transactional
+    public Account changeStatus(UUID accountId, Account.Status status) {
+        Account account = lock(accountId);
+        accounts.updateStatus(accountId, status);
+        return new Account(account.id(), account.holderName(), account.document(), account.type(), status, account.createdAt());
+    }
+
+    private Account lock(UUID accountId) {
+        return accounts.lockInIdOrder(List.of(accountId)).stream().findFirst().orElseThrow(() -> accountNotFound(accountId));
+    }
+
+    private LimitsView limitsOf(UUID accountId, UUID exceptTransfer) {
+        LimitWindow window = LimitWindow.at(clock.instant(), limitSettings.zone(),
+            limitSettings.nightStartsAt(), limitSettings.nightEndsAt());
+        TransferLimits own = limits.find(accountId).orElse(null);
+        Money usedToday = limits.outgoingSince(accountId, window.dayStart(), exceptTransfer);
+        Money usedTonight = window.night().map(start -> limits.outgoingSince(accountId, start, exceptTransfer)).orElse(null);
+        return new LimitsView(own == null ? limitSettings.defaults() : own, own != null, usedToday, usedTonight);
+    }
+
     private void apply(JournalEntry entry) {
+        apply(entry, locked -> { });
+    }
+
+    private void apply(JournalEntry entry, Consumer<Map<UUID, Account>> underLock) {
         Map<UUID, Money> net = entry.netEffectByAccount();
         Map<UUID, Account> locked = accounts.lockInIdOrder(net.keySet()).stream()
             .collect(Collectors.toMap(Account::id, Function.identity()));
@@ -118,6 +174,7 @@ public class LedgerService {
             throw new LedgerRuleViolation(Code.ALREADY_REVERSED, "lançamento " + entry.reversalOf() + " já foi estornado");
         }
         net.forEach((id, delta) -> locked.get(id).ensureCanMove(accounts.balanceOf(id), delta));
+        underLock.accept(locked);
         entries.insert(entry);
     }
 

@@ -40,3 +40,12 @@ management:
 info:
   service: ledger-api
   currency: BRL
+
+ledger:
+  time-zone: America/Sao_Paulo
+  limits:
+    # Pix noturno (Bacen): janela das 20:00 às 06:00 com limite próprio, nunca maior que o diário
+    night-starts-at: "20:00"
+    night-ends-at: "06:00"
+    daily-cents: 500000
+    nightly-cents: 100000
