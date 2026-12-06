@@ -23,7 +23,7 @@ public record Money(long cents) implements Comparable<Money> {
     public static Money parse(String amount) {
         Objects.requireNonNull(amount, "amount");
         String text = amount.strip().replace(',', '.');
-        if (!text.matches("-?\\d{1,16}(\\.\\d{1,2})?")) {
+        if (!text.matches("-?\\d{1,17}(\\.\\d{1,2})?")) {
             throw new IllegalArgumentException("valor inválido: \"" + amount + "\" (use até 2 casas decimais)");
         }
         boolean negative = text.startsWith("-");
