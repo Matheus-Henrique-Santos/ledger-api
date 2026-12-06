@@ -5,12 +5,17 @@ import com.matheushenrique.ledger.domain.Money;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /** Porta de saída para contas e saldos. */
 public interface AccountRepository {
 
-    void insert(Account account);
+    /** Grava a conta de cliente com o cliente de API dono dela. */
+    void insert(Account account, UUID ownerClientId);
+
+    /** Dos ids informados, os que são contas do cliente. */
+    Set<UUID> ownedBy(UUID clientId, Collection<UUID> ids);
 
     Optional<Account> findById(UUID id);
 

@@ -51,6 +51,10 @@ info:
 
 ledger:
   time-zone: America/Sao_Paulo
+  dev-seed:
+    # Só desenvolvimento: cria o cliente de API "Matheus" (admin) com a chave abaixo. Nunca ligar em produção.
+    enabled: ${DEV_SEED:false}
+    api-key: ${DEV_API_KEY:lg_dev_matheus_123}
   outbox:
     relay:
       # Publica os eventos do outbox no Kafka. O compose liga; testes sem Kafka deixam desligado.

@@ -2,6 +2,8 @@ package com.matheushenrique.ledger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.matheushenrique.ledger.application.ApiClientService;
+import com.matheushenrique.ledger.application.Caller;
 import com.matheushenrique.ledger.application.LedgerService;
 import com.matheushenrique.ledger.domain.Money;
 import com.matheushenrique.ledger.domain.Posting;
@@ -15,6 +17,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -45,9 +48,24 @@ class StatementReconciliationIT {
     @Value("${local.server.port}")
     int port;
 
+    @Autowired
+    ApiClientService clients;
+
+    /** Cliente de API (admin) novo a cada teste; as contas criadas pertencem a ele. */
+    Caller caller;
+    String bearer;
+
+    @BeforeEach
+    void registerApiClient() {
+        ApiClientService.Issued issued = clients.register("teste", true);
+        caller = issued.caller();
+        bearer = "Bearer " + issued.apiKey();
+    }
+
     private HttpResponse<String> get(String path) throws Exception {
         try (HttpClient client = HttpClient.newHttpClient()) {
-            return client.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port + path)).GET().build(),
+            return client.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+                .header("Authorization", bearer).GET().build(),
                 HttpResponse.BodyHandlers.ofString());
         }
     }
@@ -63,9 +81,9 @@ class StatementReconciliationIT {
 
     @Test
     void statementPagesByCursorWithoutGapsOrRepeats() throws Exception {
-        UUID ana = ledger.openCustomerAccount("Ana", "52998224725").id();
+        UUID ana = ledger.openCustomerAccount(caller, "Ana", "52998224725").id();
         for (int i = 0; i < 25; i++) {
-            ledger.post("Depósito " + i, List.of(Posting.debit(SETTLEMENT, Money.ofCents(100)), Posting.credit(ana, Money.ofCents(100))));
+            ledger.post(caller, "Depósito " + i, List.of(Posting.debit(SETTLEMENT, Money.ofCents(100)), Posting.credit(ana, Money.ofCents(100))));
         }
 
         List<String> entries = new ArrayList<>();
@@ -108,10 +126,10 @@ class StatementReconciliationIT {
 
     @Test
     void reconciliationFlagsForgedEntriesAndHealthGoesDown() throws Exception {
-        UUID ana = ledger.openCustomerAccount("Ana", "52998224725").id();
-        UUID bia = ledger.openCustomerAccount("Bia", "11222333000181").id();
-        ledger.post("Depósito", List.of(Posting.debit(SETTLEMENT, Money.ofCents(1_000)), Posting.credit(ana, Money.ofCents(1_000))));
-        ledger.transfer("conciliacao-" + UUID.randomUUID(), ana, bia, Money.ofCents(300), "Pix");
+        UUID ana = ledger.openCustomerAccount(caller, "Ana", "52998224725").id();
+        UUID bia = ledger.openCustomerAccount(caller, "Bia", "11222333000181").id();
+        ledger.post(caller, "Depósito", List.of(Posting.debit(SETTLEMENT, Money.ofCents(1_000)), Posting.credit(ana, Money.ofCents(1_000))));
+        ledger.transfer(caller, "conciliacao-" + UUID.randomUUID(), ana, bia, Money.ofCents(300), "Pix");
 
         HttpResponse<String> clean = get("/v1/reconciliation");
         assertThat(clean.statusCode()).as(clean.body()).isEqualTo(200);

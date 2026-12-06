@@ -1,5 +1,6 @@
 package com.matheushenrique.ledger.api;
 
+import com.matheushenrique.ledger.application.Caller;
 import com.matheushenrique.ledger.application.LedgerService;
 import com.matheushenrique.ledger.application.LedgerService.StatementPage;
 import com.matheushenrique.ledger.application.ReconciliationRepository.Report;
@@ -12,6 +13,7 @@ import java.util.List;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -38,13 +40,13 @@ class StatementController {
 
     /** Extrato do mais recente para o mais antigo. nextCursor é opaco: devolva-o em ?cursor= para a próxima página. */
     @GetMapping("/v1/accounts/{id}/statement")
-    StatementResponse statement(@PathVariable UUID id,
+    StatementResponse statement(@AuthenticationPrincipal Caller caller, @PathVariable UUID id,
                                 @RequestParam(defaultValue = "20") int limit,
                                 @RequestParam(required = false) String cursor) {
         if (limit < 1 || limit > 100) {
             throw new LedgerRuleViolation(Code.INVALID_CURSOR, "limit deve estar entre 1 e 100");
         }
-        StatementPage page = ledger.statement(id, decode(cursor), limit);
+        StatementPage page = ledger.statement(caller, id, decode(cursor), limit);
         List<LineResponse> lines = page.lines().stream()
             .map(l -> new LineResponse(l.entryId(), l.direction().name(), l.amount().cents(), l.description(),
                 l.createdAt(), l.balanceAfter().cents()))

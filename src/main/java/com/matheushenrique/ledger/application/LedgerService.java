@@ -15,6 +15,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -59,28 +60,39 @@ public class LedgerService {
     }
 
     @Transactional
-    public Account openCustomerAccount(String holderName, String document) {
+    public Account openCustomerAccount(Caller caller, String holderName, String document) {
         Account account = Account.openCustomer(UUID.randomUUID(), holderName, Document.of(document), now());
-        accounts.insert(account);
+        accounts.insert(account, caller.clientId());
         return account;
     }
 
     @Transactional(readOnly = true)
-    public AccountView account(UUID id) {
+    public AccountView account(Caller caller, UUID id) {
+        requireOwned(caller, id);
         Account account = accounts.findById(id).orElseThrow(() -> accountNotFound(id));
         return new AccountView(account, accounts.balanceOf(id));
     }
 
+    /**
+     * Lança partidas entre contas do cliente. Conta de sistema (contrapartida de depósito e saque)
+     * só entra com escopo admin; conta de outro cliente responde como inexistente.
+     */
     @Transactional
-    public JournalEntry post(String description, List<Posting> postings) {
+    public JournalEntry post(Caller caller, String description, List<Posting> postings) {
         JournalEntry entry = JournalEntry.post(UUID.randomUUID(), description, postings, now());
-        apply(entry);
+        apply(caller, entry);
         return entry;
     }
 
+    /** Lançamento visível ao cliente se movimenta ao menos uma conta dele. */
     @Transactional(readOnly = true)
-    public JournalEntry entry(UUID id) {
-        return entries.findById(id).orElseThrow(() -> entryNotFound(id));
+    public JournalEntry entry(Caller caller, UUID id) {
+        JournalEntry entry = entries.findById(id).orElseThrow(() -> entryNotFound(id));
+        List<UUID> touched = entry.postings().stream().map(Posting::accountId).toList();
+        if (accounts.ownedBy(caller.clientId(), touched).isEmpty()) {
+            throw entryNotFound(id);
+        }
+        return entry;
     }
 
     /**
@@ -88,10 +100,10 @@ public class LedgerService {
      * então dois pedidos simultâneos não geram dois estornos (e o índice único é a última barreira).
      */
     @Transactional
-    public JournalEntry reverse(UUID entryId) {
-        JournalEntry original = entries.findById(entryId).orElseThrow(() -> entryNotFound(entryId));
+    public JournalEntry reverse(Caller caller, UUID entryId) {
+        JournalEntry original = entry(caller, entryId);
         JournalEntry reversal = original.reversal(UUID.randomUUID(), now());
-        apply(reversal);
+        apply(caller, reversal);
         return reversal;
     }
 
@@ -101,11 +113,12 @@ public class LedgerService {
      * inteira volta, inclusive a chave, e o cliente pode tentar de novo.
      */
     @Transactional
-    public TransferResult transfer(String idempotencyKey, UUID from, UUID to, Money amount, String description) {
+    public TransferResult transfer(Caller caller, String idempotencyKey, UUID from, UUID to, Money amount,
+                                   String description) {
         Transfer transfer = Transfer.request(idempotencyKey, from, to, amount, description, now());
         String fingerprint = transfer.fingerprint();
-        if (!transfers.tryInsert(transfer, fingerprint)) {
-            TransferRepository.Stored stored = transfers.findByKey(idempotencyKey)
+        if (!transfers.tryInsert(caller.clientId(), transfer, fingerprint)) {
+            TransferRepository.Stored stored = transfers.findByKey(caller.clientId(), idempotencyKey)
                 .orElseThrow(() -> new IllegalStateException("chave " + idempotencyKey + " em conflito mas não encontrada"));
             if (!stored.fingerprint().equals(fingerprint)) {
                 throw new LedgerRuleViolation(Code.IDEMPOTENCY_KEY_REUSED,
@@ -113,7 +126,7 @@ public class LedgerService {
             }
             return new TransferResult(stored.transfer(), true);
         }
-        apply(transfer.toEntry(), locked -> {
+        apply(caller, transfer.toEntry(), locked -> {
             if (locked.get(from).type() == Account.Type.CUSTOMER) {
                 LimitsView view = limitsOf(from, transfer.id());
                 view.limits().ensureAllows(amount, view.usedToday(), view.usedTonight());
@@ -124,19 +137,20 @@ public class LedgerService {
     }
 
     @Transactional(readOnly = true)
-    public Transfer findTransfer(UUID id) {
-        return transfers.findById(id).orElseThrow(
+    public Transfer findTransfer(Caller caller, UUID id) {
+        return transfers.findById(caller.clientId(), id).orElseThrow(
             () -> new LedgerRuleViolation(Code.TRANSFER_NOT_FOUND, "transferência " + id + " não encontrada"));
     }
 
     @Transactional(readOnly = true)
-    public LimitsView limits(UUID accountId) {
-        accounts.findById(accountId).orElseThrow(() -> accountNotFound(accountId));
+    public LimitsView limits(Caller caller, UUID accountId) {
+        requireOwned(caller, accountId);
         return limitsOf(accountId, null);
     }
 
     @Transactional
-    public LimitsView changeLimits(UUID accountId, TransferLimits newLimits) {
+    public LimitsView changeLimits(Caller caller, UUID accountId, TransferLimits newLimits) {
+        requireOwned(caller, accountId);
         Account account = lock(accountId);
         if (account.type() != Account.Type.CUSTOMER) {
             throw new LedgerRuleViolation(Code.INVALID_LIMITS, "limites valem só para contas de cliente");
@@ -146,7 +160,8 @@ public class LedgerService {
     }
 
     @Transactional
-    public Account changeStatus(UUID accountId, Account.Status status) {
+    public Account changeStatus(Caller caller, UUID accountId, Account.Status status) {
+        requireOwned(caller, accountId);
         Account account = lock(accountId);
         accounts.updateStatus(accountId, status);
         return new Account(account.id(), account.holderName(), account.document(), account.type(), status, account.createdAt());
@@ -156,8 +171,8 @@ public class LedgerService {
     public record StatementPage(List<StatementRepository.Line> lines, Long nextBeforeSeq) {}
 
     @Transactional(readOnly = true)
-    public StatementPage statement(UUID accountId, Long beforeSeq, int limit) {
-        accounts.findById(accountId).orElseThrow(() -> accountNotFound(accountId));
+    public StatementPage statement(Caller caller, UUID accountId, Long beforeSeq, int limit) {
+        requireOwned(caller, accountId);
         List<StatementRepository.Line> lines = statements.page(accountId, beforeSeq, limit + 1);
         if (lines.size() > limit) {
             List<StatementRepository.Line> page = lines.subList(0, limit);
@@ -184,17 +199,30 @@ public class LedgerService {
         return new LimitsView(own == null ? limitSettings.defaults() : own, own != null, usedToday, usedTonight);
     }
 
-    private void apply(JournalEntry entry) {
-        apply(entry, locked -> { });
+    /** Conta de cliente de outro cliente (ou inexistente) responde 404: não revela que existe. */
+    private void requireOwned(Caller caller, UUID accountId) {
+        if (accounts.ownedBy(caller.clientId(), List.of(accountId)).isEmpty()) {
+            throw accountNotFound(accountId);
+        }
     }
 
-    private void apply(JournalEntry entry, Consumer<Map<UUID, Account>> underLock) {
+    private void apply(Caller caller, JournalEntry entry) {
+        apply(caller, entry, locked -> { });
+    }
+
+    private void apply(Caller caller, JournalEntry entry, Consumer<Map<UUID, Account>> underLock) {
         Map<UUID, Money> net = entry.netEffectByAccount();
+        Set<UUID> owned = accounts.ownedBy(caller.clientId(), net.keySet());
         Map<UUID, Account> locked = accounts.lockInIdOrder(net.keySet()).stream()
             .collect(Collectors.toMap(Account::id, Function.identity()));
         for (UUID id : net.keySet()) {
-            if (!locked.containsKey(id)) {
+            Account account = locked.get(id);
+            if (account == null || (account.type() == Account.Type.CUSTOMER && !owned.contains(id))) {
                 throw accountNotFound(id);
+            }
+            if (account.type() == Account.Type.SYSTEM && !caller.admin()) {
+                throw new LedgerRuleViolation(Code.SCOPE_REQUIRED,
+                    "movimentar conta de sistema (depósito/saque) exige chave com escopo admin");
             }
         }
         if (entry.reversalOf() != null && entries.findReversalOf(entry.reversalOf()).isPresent()) {

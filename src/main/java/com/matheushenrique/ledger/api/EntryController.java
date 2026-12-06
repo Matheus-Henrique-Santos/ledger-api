@@ -1,5 +1,6 @@
 package com.matheushenrique.ledger.api;
 
+import com.matheushenrique.ledger.application.Caller;
 import com.matheushenrique.ledger.application.LedgerService;
 import com.matheushenrique.ledger.domain.JournalEntry;
 import com.matheushenrique.ledger.domain.Money;
@@ -14,6 +15,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -49,21 +51,21 @@ class EntryController {
     }
 
     @PostMapping
-    ResponseEntity<EntryResponse> post(@Valid @RequestBody PostEntryRequest request) {
+    ResponseEntity<EntryResponse> post(@AuthenticationPrincipal Caller caller, @Valid @RequestBody PostEntryRequest request) {
         List<Posting> postings = request.postings().stream()
             .map(p -> new Posting(p.accountId(), p.direction(), Money.ofCents(p.amountCents())))
             .toList();
-        return created(ledger.post(request.description(), postings));
+        return created(ledger.post(caller, request.description(), postings));
     }
 
     @GetMapping("/{id}")
-    EntryResponse get(@PathVariable UUID id) {
-        return EntryResponse.of(ledger.entry(id));
+    EntryResponse get(@AuthenticationPrincipal Caller caller, @PathVariable UUID id) {
+        return EntryResponse.of(ledger.entry(caller, id));
     }
 
     @PostMapping("/{id}/reversal")
-    ResponseEntity<EntryResponse> reverse(@PathVariable UUID id) {
-        return created(ledger.reverse(id));
+    ResponseEntity<EntryResponse> reverse(@AuthenticationPrincipal Caller caller, @PathVariable UUID id) {
+        return created(ledger.reverse(caller, id));
     }
 
     private static ResponseEntity<EntryResponse> created(JournalEntry entry) {

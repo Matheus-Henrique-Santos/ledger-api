@@ -1,0 +1,168 @@
+package com.matheushenrique.ledger;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.matheushenrique.ledger.application.ApiClientService;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.simple.JdbcClient;
+
+/** Chave de API, isolamento entre clientes e escopo admin, sempre pela API HTTP. */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@Import(PostgresContainerConfig.class)
+class ApiSecurityIT {
+
+    private static final String SETTLEMENT = "00000000-0000-0000-0000-000000000001";
+    private static final Pattern ID = Pattern.compile("\"id\":\"([0-9a-f-]{36})\"");
+
+    @Value("${local.server.port}")
+    int port;
+
+    @Autowired
+    ApiClientService clients;
+
+    @Autowired
+    JdbcClient jdbc;
+
+    /** Banco A (admin, faz depósitos) e banco B (cliente comum). */
+    String bankA;
+    String bankB;
+
+    @BeforeEach
+    void issueKeys() {
+        bankA = clients.register("Banco A", true).apiKey();
+        bankB = clients.register("Banco B", false).apiKey();
+    }
+
+    private HttpResponse<String> call(String key, String method, String path, String json, String idempotencyKey) throws Exception {
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+                .header("Content-Type", "application/json")
+                .method(method, json == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(json));
+            if (key != null) {
+                request.header("Authorization", "Bearer " + key);
+            }
+            if (idempotencyKey != null) {
+                request.header("Idempotency-Key", idempotencyKey);
+            }
+            return client.send(request.build(), HttpResponse.BodyHandlers.ofString());
+        }
+    }
+
+    private HttpResponse<String> call(String key, String method, String path, String json) throws Exception {
+        return call(key, method, path, json, null);
+    }
+
+    private static String idOf(HttpResponse<String> response) {
+        Matcher matcher = ID.matcher(response.body());
+        assertThat(matcher.find()).as("id em %s", response.body()).isTrue();
+        return matcher.group(1);
+    }
+
+    private String openAccount(String key, String document) throws Exception {
+        HttpResponse<String> response = call(key, "POST", "/v1/accounts",
+            "{\"holderName\":\"Titular\",\"document\":\"" + document + "\"}");
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
+        return idOf(response);
+    }
+
+    private HttpResponse<String> deposit(String key, String account, long cents) throws Exception {
+        return call(key, "POST", "/v1/entries", """
+            {"description":"Depósito","postings":[
+              {"accountId":"%s","direction":"DEBIT","amountCents":%d},
+              {"accountId":"%s","direction":"CREDIT","amountCents":%d}]}
+            """.formatted(SETTLEMENT, cents, account, cents));
+    }
+
+    private static String transferBody(String from, String to, long cents) {
+        return "{\"fromAccountId\":\"%s\",\"toAccountId\":\"%s\",\"amountCents\":%d,\"description\":\"Pix\"}"
+            .formatted(from, to, cents);
+    }
+
+    @Test
+    void missingOrInvalidKeyIsUnauthorizedButHealthIsPublic() throws Exception {
+        for (String key : new String[] {null, "lg_chave_que_nao_existe_123", "sem-prefixo"}) {
+            HttpResponse<String> response = call(key, "GET", "/v1/accounts/" + SETTLEMENT, null);
+            assertThat(response.statusCode()).as("chave %s", key).isEqualTo(401);
+            assertThat(response.headers().firstValue("Content-Type")).hasValueSatisfying(
+                type -> assertThat(type).startsWith("application/problem+json"));
+            assertThat(response.body()).contains("\"code\":\"unauthorized\"");
+        }
+        assertThat(call(null, "GET", "/actuator/health/readiness", null).statusCode()).isEqualTo(200);
+    }
+
+    @Test
+    void clientsNeverSeeEachOthersData() throws Exception {
+        String ana = openAccount(bankA, "52998224725");
+        String bia = openAccount(bankA, "11222333000181");
+        String deposit = idOf(deposit(bankA, ana, 1_000));
+        HttpResponse<String> transfer = call(bankA, "POST", "/v1/transfers", transferBody(ana, bia, 100), "isolamento-1");
+        assertThat(transfer.statusCode()).as(transfer.body()).isEqualTo(201);
+        String transferId = idOf(transfer);
+
+        assertThat(call(bankB, "GET", "/v1/accounts/" + ana, null).statusCode()).isEqualTo(404);
+        assertThat(call(bankB, "GET", "/v1/accounts/" + ana + "/statement", null).statusCode()).isEqualTo(404);
+        assertThat(call(bankB, "GET", "/v1/accounts/" + ana + "/limits", null).statusCode()).isEqualTo(404);
+        assertThat(call(bankB, "GET", "/v1/entries/" + deposit, null).statusCode()).isEqualTo(404);
+        assertThat(call(bankB, "POST", "/v1/entries/" + deposit + "/reversal", null).statusCode()).isEqualTo(404);
+        assertThat(call(bankB, "GET", "/v1/transfers/" + transferId, null).statusCode()).isEqualTo(404);
+
+        String carla = openAccount(bankB, "39053344705");
+        HttpResponse<String> steal = call(bankB, "POST", "/v1/transfers", transferBody(ana, carla, 100), "roubo-1");
+        assertThat(steal.statusCode()).as(steal.body()).isEqualTo(404);
+        assertThat(steal.body()).contains("\"code\":\"account_not_found\"");
+        assertThat(call(bankA, "GET", "/v1/accounts/" + ana, null).body()).contains("\"balanceCents\":900");
+    }
+
+    @Test
+    void sameIdempotencyKeyInDifferentClientsCreatesTwoTransfers() throws Exception {
+        String a1 = openAccount(bankA, "52998224725");
+        String a2 = openAccount(bankA, "11222333000181");
+        assertThat(deposit(bankA, a1, 500).statusCode()).isEqualTo(201);
+
+        String bankC = clients.register("Banco C", true).apiKey();
+        String c1 = openAccount(bankC, "39053344705");
+        String c2 = openAccount(bankC, "11444777000161");
+        assertThat(deposit(bankC, c1, 500).statusCode()).isEqualTo(201);
+
+        HttpResponse<String> fromA = call(bankA, "POST", "/v1/transfers", transferBody(a1, a2, 100), "pedido-0001");
+        HttpResponse<String> fromC = call(bankC, "POST", "/v1/transfers", transferBody(c1, c2, 100), "pedido-0001");
+        assertThat(fromA.statusCode()).as(fromA.body()).isEqualTo(201);
+        assertThat(fromC.statusCode()).as(fromC.body()).isEqualTo(201);
+        assertThat(idOf(fromA)).isNotEqualTo(idOf(fromC));
+    }
+
+    @Test
+    void adminScopeIsRequiredForBackofficeOperations() throws Exception {
+        String conta = openAccount(bankB, "52998224725");
+
+        HttpResponse<String> reconciliation = call(bankB, "GET", "/v1/reconciliation", null);
+        assertThat(reconciliation.statusCode()).isEqualTo(403);
+        assertThat(reconciliation.body()).contains("\"code\":\"scope_required\"");
+        assertThat(call(bankB, "PUT", "/v1/accounts/" + conta + "/limits",
+            "{\"dailyCents\":1000,\"nightlyCents\":500}").statusCode()).isEqualTo(403);
+        assertThat(call(bankB, "POST", "/v1/accounts/" + conta + "/block", null).statusCode()).isEqualTo(403);
+
+        HttpResponse<String> mint = deposit(bankB, conta, 1_000);
+        assertThat(mint.statusCode()).as("cliente comum não cria dinheiro pela conta de sistema").isEqualTo(403);
+        assertThat(mint.body()).contains("\"code\":\"scope_required\"");
+
+        assertThat(call(bankA, "GET", "/v1/reconciliation", null).statusCode()).isEqualTo(200);
+    }
+
+    @Test
+    void devClientIsNotSeededByDefault() {
+        long seeded = jdbc.sql("SELECT count(*) FROM api_clients WHERE name = 'Matheus'").query(Long.class).single();
+        assertThat(seeded).isZero();
+    }
+}

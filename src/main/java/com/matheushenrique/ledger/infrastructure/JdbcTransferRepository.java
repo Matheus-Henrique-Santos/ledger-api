@@ -24,14 +24,15 @@ class JdbcTransferRepository implements TransferRepository {
     }
 
     @Override
-    public boolean tryInsert(Transfer transfer, String fingerprint) {
+    public boolean tryInsert(UUID clientId, Transfer transfer, String fingerprint) {
         int inserted = jdbc.sql("""
-                INSERT INTO transfers (id, idempotency_key, request_hash, from_account_id, to_account_id,
+                INSERT INTO transfers (id, client_id, idempotency_key, request_hash, from_account_id, to_account_id,
                                        amount_cents, description, entry_id, created_at)
-                VALUES (:id, :key, :hash, :from, :to, :amount, :description, :entryId, :createdAt)
-                ON CONFLICT (idempotency_key) DO NOTHING
+                VALUES (:id, :clientId, :key, :hash, :from, :to, :amount, :description, :entryId, :createdAt)
+                ON CONFLICT (client_id, idempotency_key) DO NOTHING
                 """)
             .param("id", transfer.id())
+            .param("clientId", clientId)
             .param("key", transfer.idempotencyKey())
             .param("hash", fingerprint)
             .param("from", transfer.fromAccountId())
@@ -45,16 +46,18 @@ class JdbcTransferRepository implements TransferRepository {
     }
 
     @Override
-    public Optional<Stored> findByKey(String idempotencyKey) {
-        return jdbc.sql("SELECT " + COLUMNS + " FROM transfers WHERE idempotency_key = :key")
+    public Optional<Stored> findByKey(UUID clientId, String idempotencyKey) {
+        return jdbc.sql("SELECT " + COLUMNS + " FROM transfers WHERE client_id = :clientId AND idempotency_key = :key")
+            .param("clientId", clientId)
             .param("key", idempotencyKey)
             .query((rs, row) -> new Stored(map(rs), rs.getString("request_hash")))
             .optional();
     }
 
     @Override
-    public Optional<Transfer> findById(UUID id) {
-        return jdbc.sql("SELECT " + COLUMNS + " FROM transfers WHERE id = :id")
+    public Optional<Transfer> findById(UUID clientId, UUID id) {
+        return jdbc.sql("SELECT " + COLUMNS + " FROM transfers WHERE client_id = :clientId AND id = :id")
+            .param("clientId", clientId)
             .param("id", id)
             .query((rs, row) -> map(rs))
             .optional();

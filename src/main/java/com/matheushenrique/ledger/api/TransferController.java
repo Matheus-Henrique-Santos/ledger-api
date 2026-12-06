@@ -1,5 +1,6 @@
 package com.matheushenrique.ledger.api;
 
+import com.matheushenrique.ledger.application.Caller;
 import com.matheushenrique.ledger.application.LedgerService;
 import com.matheushenrique.ledger.application.LedgerService.TransferResult;
 import com.matheushenrique.ledger.domain.Money;
@@ -14,6 +15,7 @@ import java.time.Instant;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -46,9 +48,10 @@ class TransferController {
 
     /** Pedido repetido com a mesma chave devolve 200 com a transferência original e Idempotent-Replayed: true. */
     @PostMapping
-    ResponseEntity<TransferResponse> transfer(@RequestHeader("Idempotency-Key") String idempotencyKey,
+    ResponseEntity<TransferResponse> transfer(@AuthenticationPrincipal Caller caller,
+                                              @RequestHeader("Idempotency-Key") String idempotencyKey,
                                               @Valid @RequestBody TransferRequest request) {
-        TransferResult result = ledger.transfer(idempotencyKey, request.fromAccountId(), request.toAccountId(),
+        TransferResult result = ledger.transfer(caller, idempotencyKey, request.fromAccountId(), request.toAccountId(),
             Money.ofCents(request.amountCents()), request.description());
         Transfer transfer = result.transfer();
         return ResponseEntity.status(result.replayed() ? HttpStatus.OK : HttpStatus.CREATED)
@@ -58,7 +61,7 @@ class TransferController {
     }
 
     @GetMapping("/{id}")
-    TransferResponse get(@PathVariable UUID id) {
-        return TransferResponse.of(ledger.findTransfer(id));
+    TransferResponse get(@AuthenticationPrincipal Caller caller, @PathVariable UUID id) {
+        return TransferResponse.of(ledger.findTransfer(caller, id));
     }
 }

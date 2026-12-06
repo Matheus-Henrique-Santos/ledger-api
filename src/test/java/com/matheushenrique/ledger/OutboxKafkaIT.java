@@ -3,6 +3,8 @@ package com.matheushenrique.ledger;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.matheushenrique.ledger.application.ApiClientService;
+import com.matheushenrique.ledger.application.Caller;
 import com.matheushenrique.ledger.application.LedgerService;
 import com.matheushenrique.ledger.domain.LedgerRuleViolation;
 import com.matheushenrique.ledger.domain.Money;
@@ -19,6 +21,7 @@ import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.common.serialization.StringDeserializer;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -34,6 +37,20 @@ import org.testcontainers.kafka.KafkaContainer;
 class OutboxKafkaIT {
 
     private static final UUID SETTLEMENT = UUID.fromString("00000000-0000-0000-0000-000000000001");
+
+    @Autowired
+    ApiClientService clients;
+
+    /** Cliente de API (admin) novo a cada teste; as contas criadas pertencem a ele. */
+    Caller caller;
+    String bearer;
+
+    @BeforeEach
+    void registerApiClient() {
+        ApiClientService.Issued issued = clients.register("teste", true);
+        caller = issued.caller();
+        bearer = "Bearer " + issued.apiKey();
+    }
 
     @TestConfiguration(proxyBeanMethods = false)
     static class KafkaConfig {
@@ -55,19 +72,19 @@ class OutboxKafkaIT {
 
     @Test
     void everyCommittedTransferIsPublishedOnceAndNothingElse() {
-        UUID ana = ledger.openCustomerAccount("Ana", "52998224725").id();
-        UUID bia = ledger.openCustomerAccount("Bia", "11222333000181").id();
-        ledger.post("Depósito", List.of(Posting.debit(SETTLEMENT, Money.ofCents(1_000)), Posting.credit(ana, Money.ofCents(1_000))));
+        UUID ana = ledger.openCustomerAccount(caller, "Ana", "52998224725").id();
+        UUID bia = ledger.openCustomerAccount(caller, "Bia", "11222333000181").id();
+        ledger.post(caller, "Depósito", List.of(Posting.debit(SETTLEMENT, Money.ofCents(1_000)), Posting.credit(ana, Money.ofCents(1_000))));
 
         Set<String> transferIds = new HashSet<>();
         for (int i = 0; i < 3; i++) {
-            transferIds.add(ledger.transfer("evento-" + i + "-" + UUID.randomUUID(), ana, bia, Money.ofCents(100), "Pix " + i)
+            transferIds.add(ledger.transfer(caller, "evento-" + i + "-" + UUID.randomUUID(), ana, bia, Money.ofCents(100), "Pix " + i)
                 .transfer().id().toString());
         }
         String replayKey = "evento-replay-" + UUID.randomUUID();
-        transferIds.add(ledger.transfer(replayKey, ana, bia, Money.ofCents(50), "Repetido").transfer().id().toString());
-        assertThat(ledger.transfer(replayKey, ana, bia, Money.ofCents(50), "Repetido").replayed()).isTrue();
-        assertThatThrownBy(() -> ledger.transfer("evento-recusado-" + UUID.randomUUID(), ana, bia, Money.ofCents(5_000), "Sem saldo"))
+        transferIds.add(ledger.transfer(caller, replayKey, ana, bia, Money.ofCents(50), "Repetido").transfer().id().toString());
+        assertThat(ledger.transfer(caller, replayKey, ana, bia, Money.ofCents(50), "Repetido").replayed()).isTrue();
+        assertThatThrownBy(() -> ledger.transfer(caller, "evento-recusado-" + UUID.randomUUID(), ana, bia, Money.ofCents(5_000), "Sem saldo"))
             .isInstanceOf(LedgerRuleViolation.class);
 
         List<ConsumerRecord<String, String>> received = new ArrayList<>();

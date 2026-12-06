@@ -36,9 +36,10 @@ function Read-DevEnv {
         Copy-Item .env.example .env
         Write-Host 'Criado .env a partir do .env.example'
     }
-    $valores = @{ APP_PORT = '8060'; DB_PORT = '5460' }
+    $valores = @{ APP_PORT = '8060'; DB_PORT = '5460'; DEV_API_KEY = 'lg_dev_matheus_123' }
     foreach ($linha in Get-Content .env) {
         if ($linha -match '^(APP_PORT|DB_PORT)=(\d+)\s*$') { $valores[$Matches[1]] = $Matches[2] }
+        if ($linha -match '^DEV_API_KEY=(\S+)\s*$') { $valores.DEV_API_KEY = $Matches[1] }
     }
     return $valores
 }
@@ -76,6 +77,8 @@ function Start-Stack {
     Write-Host 'ledger-api no ar:' -ForegroundColor Green
     Write-Host "  Saúde:  http://localhost:$($valores.APP_PORT)/actuator/health"
     Write-Host "  Banco:  postgresql://ledger@localhost:$($valores.DB_PORT)/ledger"
+    Write-Host "  Chave de API (usuário Matheus, admin): $($valores.DEV_API_KEY)"
+    Write-Host "  Exemplo: curl.exe -H 'Authorization: Bearer $($valores.DEV_API_KEY)' http://localhost:$($valores.APP_PORT)/v1/reconciliation"
 }
 
 switch ($Acao) {

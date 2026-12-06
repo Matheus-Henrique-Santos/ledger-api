@@ -3,6 +3,8 @@ package com.matheushenrique.ledger;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.matheushenrique.ledger.application.ApiClientService;
+import com.matheushenrique.ledger.application.Caller;
 import com.matheushenrique.ledger.application.LedgerService;
 import com.matheushenrique.ledger.domain.LedgerRuleViolation;
 import com.matheushenrique.ledger.domain.Money;
@@ -23,6 +25,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -41,10 +44,24 @@ class TransferConcurrencyIT {
     @Value("${local.server.port}")
     int port;
 
+    @Autowired
+    ApiClientService clients;
+
+    /** Cliente de API (admin) novo a cada teste; as contas criadas pertencem a ele. */
+    Caller caller;
+    String bearer;
+
+    @BeforeEach
+    void registerApiClient() {
+        ApiClientService.Issued issued = clients.register("teste", true);
+        caller = issued.caller();
+        bearer = "Bearer " + issued.apiKey();
+    }
+
     private UUID fundedAccount(String document, long cents) {
-        UUID id = ledger.openCustomerAccount("Cliente", document).id();
+        UUID id = ledger.openCustomerAccount(caller, "Cliente", document).id();
         if (cents > 0) {
-            ledger.post("Depósito", List.of(Posting.debit(SETTLEMENT, Money.ofCents(cents)), Posting.credit(id, Money.ofCents(cents))));
+            ledger.post(caller, "Depósito", List.of(Posting.debit(SETTLEMENT, Money.ofCents(cents)), Posting.credit(id, Money.ofCents(cents))));
         }
         return id;
     }
@@ -79,7 +96,7 @@ class TransferConcurrencyIT {
             String key = "saque-" + UUID.randomUUID();
             tasks.add(() -> {
                 try {
-                    ledger.transfer(key, source, target, Money.ofCents(100), "Saque concorrente");
+                    ledger.transfer(caller, key, source, target, Money.ofCents(100), "Saque concorrente");
                     ok.incrementAndGet();
                 } catch (LedgerRuleViolation e) {
                     assertThat(e.code()).isEqualTo(LedgerRuleViolation.Code.INSUFFICIENT_FUNDS);
@@ -94,8 +111,8 @@ class TransferConcurrencyIT {
 
         assertThat(ok.get()).isEqualTo(10);
         assertThat(refused.get()).isEqualTo(40);
-        assertThat(ledger.account(source).balance()).isEqualTo(Money.ZERO);
-        assertThat(ledger.account(target).balance()).isEqualTo(Money.ofCents(1_000));
+        assertThat(ledger.account(caller, source).balance()).isEqualTo(Money.ZERO);
+        assertThat(ledger.account(caller, target).balance()).isEqualTo(Money.ofCents(1_000));
     }
 
     @Test
@@ -108,7 +125,7 @@ class TransferConcurrencyIT {
             boolean forward = i % 2 == 0;
             String key = "vaivem-" + UUID.randomUUID();
             tasks.add(() -> {
-                ledger.transfer(key, forward ? a : b, forward ? b : a, Money.ofCents(7), "Vai e vem");
+                ledger.transfer(caller, key, forward ? a : b, forward ? b : a, Money.ofCents(7), "Vai e vem");
                 return null;
             });
         }
@@ -116,8 +133,8 @@ class TransferConcurrencyIT {
             f.get();
         }
 
-        assertThat(ledger.account(a).balance()).isEqualTo(Money.ofCents(10_000));
-        assertThat(ledger.account(b).balance()).isEqualTo(Money.ofCents(10_000));
+        assertThat(ledger.account(caller, a).balance()).isEqualTo(Money.ofCents(10_000));
+        assertThat(ledger.account(caller, b).balance()).isEqualTo(Money.ofCents(10_000));
     }
 
     @Test
@@ -131,7 +148,7 @@ class TransferConcurrencyIT {
         List<Callable<Void>> tasks = new ArrayList<>();
         for (int i = 0; i < 20; i++) {
             tasks.add(() -> {
-                LedgerService.TransferResult result = ledger.transfer(key, source, target, Money.ofCents(300), "Pix repetido");
+                LedgerService.TransferResult result = ledger.transfer(caller, key, source, target, Money.ofCents(300), "Pix repetido");
                 ids.add(result.transfer().id());
                 if (result.replayed()) {
                     replays.incrementAndGet();
@@ -145,12 +162,13 @@ class TransferConcurrencyIT {
 
         assertThat(ids).hasSize(1);
         assertThat(replays.get()).isEqualTo(19);
-        assertThat(ledger.account(source).balance()).isEqualTo(Money.ofCents(4_700));
+        assertThat(ledger.account(caller, source).balance()).isEqualTo(Money.ofCents(4_700));
     }
 
     private HttpResponse<String> postTransfer(String key, UUID from, UUID to, long cents) throws Exception {
         try (HttpClient client = HttpClient.newHttpClient()) {
             HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/v1/transfers"))
+                .header("Authorization", bearer)
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString("""
                     {"fromAccountId":"%s","toAccountId":"%s","amountCents":%d,"description":"Pix"}
@@ -187,7 +205,7 @@ class TransferConcurrencyIT {
 
         HttpResponse<String> refused = postTransfer("retry-" + UUID.randomUUID(), source, target, 5_000);
         assertThat(refused.statusCode()).isEqualTo(422);
-        assertThat(ledger.account(source).balance()).isEqualTo(Money.ofCents(900));
+        assertThat(ledger.account(caller, source).balance()).isEqualTo(Money.ofCents(900));
     }
 
     @Test
@@ -196,13 +214,13 @@ class TransferConcurrencyIT {
         UUID target = fundedAccount("11222333000181", 0);
         String key = "tentar-de-novo-" + UUID.randomUUID();
 
-        assertThatThrownBy(() -> ledger.transfer(key, source, target, Money.ofCents(200), "Sem saldo"))
+        assertThatThrownBy(() -> ledger.transfer(caller, key, source, target, Money.ofCents(200), "Sem saldo"))
             .isInstanceOf(LedgerRuleViolation.class)
             .extracting(e -> ((LedgerRuleViolation) e).code())
             .isEqualTo(LedgerRuleViolation.Code.INSUFFICIENT_FUNDS);
-        ledger.post("Depósito", List.of(Posting.debit(SETTLEMENT, Money.ofCents(100)), Posting.credit(source, Money.ofCents(100))));
+        ledger.post(caller, "Depósito", List.of(Posting.debit(SETTLEMENT, Money.ofCents(100)), Posting.credit(source, Money.ofCents(100))));
 
-        assertThat(ledger.transfer(key, source, target, Money.ofCents(200), "Sem saldo").replayed()).isFalse();
-        assertThat(ledger.account(target).balance()).isEqualTo(Money.ofCents(200));
+        assertThat(ledger.transfer(caller, key, source, target, Money.ofCents(200), "Sem saldo").replayed()).isFalse();
+        assertThat(ledger.account(caller, target).balance()).isEqualTo(Money.ofCents(200));
     }
 }

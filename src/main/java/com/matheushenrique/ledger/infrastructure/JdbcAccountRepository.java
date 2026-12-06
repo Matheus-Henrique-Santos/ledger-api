@@ -10,6 +10,7 @@ import java.sql.Timestamp;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -26,12 +27,13 @@ class JdbcAccountRepository implements AccountRepository {
     }
 
     @Override
-    public void insert(Account account) {
+    public void insert(Account account, UUID ownerClientId) {
         jdbc.sql("""
-                INSERT INTO accounts (id, holder_name, document, type, status, created_at)
-                VALUES (:id, :holderName, :document, :type, :status, :createdAt)
+                INSERT INTO accounts (id, holder_name, document, type, status, created_at, client_id)
+                VALUES (:id, :holderName, :document, :type, :status, :createdAt, :clientId)
                 """)
             .param("id", account.id())
+            .param("clientId", ownerClientId)
             .param("holderName", account.holderName())
             .param("document", account.document() == null ? null : account.document().digits())
             .param("type", account.type().name())
@@ -46,6 +48,18 @@ class JdbcAccountRepository implements AccountRepository {
             .param("id", id)
             .query(JdbcAccountRepository::map)
             .optional();
+    }
+
+    @Override
+    public Set<UUID> ownedBy(UUID clientId, Collection<UUID> ids) {
+        if (ids.isEmpty()) {
+            return Set.of();
+        }
+        return Set.copyOf(jdbc.sql("SELECT id FROM accounts WHERE client_id = :clientId AND id IN (:ids)")
+            .param("clientId", clientId)
+            .param("ids", ids)
+            .query(UUID.class)
+            .list());
     }
 
     @Override

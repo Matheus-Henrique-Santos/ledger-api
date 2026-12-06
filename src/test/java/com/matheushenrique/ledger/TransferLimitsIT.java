@@ -3,6 +3,8 @@ package com.matheushenrique.ledger;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.matheushenrique.ledger.application.ApiClientService;
+import com.matheushenrique.ledger.application.Caller;
 import com.matheushenrique.ledger.application.LedgerService;
 import com.matheushenrique.ledger.domain.Account;
 import com.matheushenrique.ledger.domain.LedgerRuleViolation;
@@ -44,6 +46,20 @@ class TransferLimitsIT {
     private static final Instant NIGHT = Instant.parse("2026-12-08T00:00:00Z");
     private static final UUID SETTLEMENT = UUID.fromString("00000000-0000-0000-0000-000000000001");
 
+    @Autowired
+    ApiClientService clients;
+
+    /** Cliente de API (admin) novo a cada teste; as contas criadas pertencem a ele. */
+    Caller caller;
+    String bearer;
+
+    @BeforeEach
+    void registerApiClient() {
+        ApiClientService.Issued issued = clients.register("teste", true);
+        caller = issued.caller();
+        bearer = "Bearer " + issued.apiKey();
+    }
+
     @TestConfiguration(proxyBeanMethods = false)
     static class ClockConfig {
         @Bean
@@ -68,8 +84,8 @@ class TransferLimitsIT {
     }
 
     private UUID funded(String document, long cents) {
-        UUID id = ledger.openCustomerAccount("Cliente", document).id();
-        ledger.post("Depósito", List.of(Posting.debit(SETTLEMENT, Money.ofCents(cents)), Posting.credit(id, Money.ofCents(cents))));
+        UUID id = ledger.openCustomerAccount(caller, "Cliente", document).id();
+        ledger.post(caller, "Depósito", List.of(Posting.debit(SETTLEMENT, Money.ofCents(cents)), Posting.credit(id, Money.ofCents(cents))));
         return id;
     }
 
@@ -86,15 +102,15 @@ class TransferLimitsIT {
         UUID ana = funded("52998224725", 1_000_000);
         UUID bia = funded("11222333000181", 1);
 
-        assertThatThrownBy(() -> ledger.transfer(key(), ana, bia, Money.ofCents(600_000), "Grande"))
+        assertThatThrownBy(() -> ledger.transfer(caller, key(), ana, bia, Money.ofCents(600_000), "Grande"))
             .satisfies(t -> assertThat(codeOf(t)).isEqualTo(Code.LIMIT_EXCEEDED))
             .hasMessageContaining("limite diário");
-        ledger.transfer(key(), ana, bia, Money.ofCents(500_000), "No limite");
-        assertThatThrownBy(() -> ledger.transfer(key(), ana, bia, Money.ofCents(1), "Um centavo a mais"))
+        ledger.transfer(caller, key(), ana, bia, Money.ofCents(500_000), "No limite");
+        assertThatThrownBy(() -> ledger.transfer(caller, key(), ana, bia, Money.ofCents(1), "Um centavo a mais"))
             .satisfies(t -> assertThat(codeOf(t)).isEqualTo(Code.LIMIT_EXCEEDED));
 
         clock.set(AFTERNOON.plusSeconds(24 * 3600));
-        ledger.transfer(key(), ana, bia, Money.ofCents(1), "Dia seguinte");
+        ledger.transfer(caller, key(), ana, bia, Money.ofCents(1), "Dia seguinte");
     }
 
     @Test
@@ -109,7 +125,7 @@ class TransferLimitsIT {
                 futures.add(pool.submit(() -> {
                     start.await();
                     try {
-                        ledger.transfer(key(), ana, bia, Money.ofCents(60_000), "Concorrente");
+                        ledger.transfer(caller, key(), ana, bia, Money.ofCents(60_000), "Concorrente");
                         ok.incrementAndGet();
                     } catch (LedgerRuleViolation e) {
                         assertThat(e.code()).isEqualTo(Code.LIMIT_EXCEEDED);
@@ -125,21 +141,21 @@ class TransferLimitsIT {
             f.get();
         }
         assertThat(ok.get()).isEqualTo(8);
-        assertThat(ledger.limits(ana).usedToday()).isEqualTo(Money.ofCents(480_000));
+        assertThat(ledger.limits(caller, ana).usedToday()).isEqualTo(Money.ofCents(480_000));
     }
 
     @Test
     void nightLimitAppliesBetweenEightPmAndSixAm() {
         UUID ana = funded("52998224725", 1_000_000);
         UUID bia = funded("11222333000181", 1);
-        ledger.transfer(key(), ana, bia, Money.ofCents(300_000), "De tarde não conta na noite");
+        ledger.transfer(caller, key(), ana, bia, Money.ofCents(300_000), "De tarde não conta na noite");
 
         clock.set(NIGHT);
-        ledger.transfer(key(), ana, bia, Money.ofCents(100_000), "Noite inteira");
-        assertThatThrownBy(() -> ledger.transfer(key(), ana, bia, Money.ofCents(1), "Passou"))
+        ledger.transfer(caller, key(), ana, bia, Money.ofCents(100_000), "Noite inteira");
+        assertThatThrownBy(() -> ledger.transfer(caller, key(), ana, bia, Money.ofCents(1), "Passou"))
             .hasMessageContaining("limite noturno");
 
-        LedgerService.LimitsView view = ledger.limits(ana);
+        LedgerService.LimitsView view = ledger.limits(caller, ana);
         assertThat(view.usedTonight()).isEqualTo(Money.ofCents(100_000));
         // 08/12 00:00Z ainda é 07/12 21:00 em São Paulo: o dia local soma a tarde e a noite
         assertThat(view.usedToday()).isEqualTo(Money.ofCents(400_000));
@@ -150,27 +166,29 @@ class TransferLimitsIT {
         UUID ana = funded("52998224725", 1_000_000);
         UUID bia = funded("11222333000181", 1);
 
-        ledger.changeLimits(ana, new TransferLimits(Money.ofCents(10_000), Money.ofCents(5_000)));
-        assertThatThrownBy(() -> ledger.transfer(key(), ana, bia, Money.ofCents(10_001), "Acima do próprio"))
+        ledger.changeLimits(caller, ana, new TransferLimits(Money.ofCents(10_000), Money.ofCents(5_000)));
+        assertThatThrownBy(() -> ledger.transfer(caller, key(), ana, bia, Money.ofCents(10_001), "Acima do próprio"))
             .satisfies(t -> assertThat(codeOf(t)).isEqualTo(Code.LIMIT_EXCEEDED));
 
         try (HttpClient client = HttpClient.newHttpClient()) {
             HttpResponse<String> bad = client.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/v1/accounts/" + ana + "/limits"))
+                .header("Authorization", bearer)
                 .header("Content-Type", "application/json")
                 .PUT(HttpRequest.BodyPublishers.ofString("{\"dailyCents\":1000,\"nightlyCents\":2000}")).build(),
                 HttpResponse.BodyHandlers.ofString());
             assertThat(bad.statusCode()).isEqualTo(422);
             assertThat(bad.body()).contains("\"code\":\"invalid_limits\"");
 
-            HttpResponse<String> view = client.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/v1/accounts/" + ana + "/limits")).GET().build(),
+            HttpResponse<String> view = client.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/v1/accounts/" + ana + "/limits"))
+                .header("Authorization", bearer).GET().build(),
                 HttpResponse.BodyHandlers.ofString());
             assertThat(view.body()).contains("\"dailyCents\":10000").contains("\"custom\":true").contains("\"usedTonightCents\":null");
         }
 
-        assertThat(ledger.changeStatus(ana, Account.Status.BLOCKED).status()).isEqualTo(Account.Status.BLOCKED);
-        assertThatThrownBy(() -> ledger.transfer(key(), ana, bia, Money.ofCents(1), "Bloqueada"))
+        assertThat(ledger.changeStatus(caller, ana, Account.Status.BLOCKED).status()).isEqualTo(Account.Status.BLOCKED);
+        assertThatThrownBy(() -> ledger.transfer(caller, key(), ana, bia, Money.ofCents(1), "Bloqueada"))
             .satisfies(t -> assertThat(codeOf(t)).isEqualTo(Code.ACCOUNT_BLOCKED));
-        ledger.changeStatus(ana, Account.Status.ACTIVE);
-        ledger.transfer(key(), ana, bia, Money.ofCents(1), "Desbloqueada");
+        ledger.changeStatus(caller, ana, Account.Status.ACTIVE);
+        ledger.transfer(caller, key(), ana, bia, Money.ofCents(1), "Desbloqueada");
     }
 }

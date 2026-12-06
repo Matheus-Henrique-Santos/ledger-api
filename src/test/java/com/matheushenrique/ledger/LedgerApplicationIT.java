@@ -2,10 +2,13 @@ package com.matheushenrique.ledger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.matheushenrique.ledger.application.ApiClientService;
+import com.matheushenrique.ledger.application.Caller;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -23,9 +26,24 @@ class LedgerApplicationIT {
     @Autowired
     JdbcClient jdbc;
 
+    @Autowired
+    ApiClientService clients;
+
+    /** Cliente de API (admin) novo a cada teste; as contas criadas pertencem a ele. */
+    Caller caller;
+    String bearer;
+
+    @BeforeEach
+    void registerApiClient() {
+        ApiClientService.Issued issued = clients.register("teste", true);
+        caller = issued.caller();
+        bearer = "Bearer " + issued.apiKey();
+    }
+
     private HttpResponse<String> get(String path) throws Exception {
         try (HttpClient client = HttpClient.newHttpClient()) {
-            HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path)).GET().build();
+            HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+                .header("Authorization", bearer).GET().build();
             return client.send(request, HttpResponse.BodyHandlers.ofString());
         }
     }

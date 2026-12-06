@@ -1,5 +1,6 @@
 package com.matheushenrique.ledger.api;
 
+import com.matheushenrique.ledger.application.Caller;
 import com.matheushenrique.ledger.application.LedgerService;
 import com.matheushenrique.ledger.application.LedgerService.AccountView;
 import com.matheushenrique.ledger.application.LedgerService.LimitsView;
@@ -14,6 +15,7 @@ import java.net.URI;
 import java.time.Instant;
 import java.util.UUID;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -61,40 +63,40 @@ class AccountController {
     }
 
     @PostMapping
-    ResponseEntity<AccountResponse> open(@Valid @RequestBody OpenAccountRequest request) {
-        Account account = ledger.openCustomerAccount(request.holderName(), request.document());
+    ResponseEntity<AccountResponse> open(@AuthenticationPrincipal Caller caller, @Valid @RequestBody OpenAccountRequest request) {
+        Account account = ledger.openCustomerAccount(caller, request.holderName(), request.document());
         return ResponseEntity.created(URI.create("/v1/accounts/" + account.id()))
             .body(AccountResponse.of(account, Money.ZERO));
     }
 
     @GetMapping("/{id}")
-    AccountResponse get(@PathVariable UUID id) {
-        AccountView view = ledger.account(id);
+    AccountResponse get(@AuthenticationPrincipal Caller caller, @PathVariable UUID id) {
+        AccountView view = ledger.account(caller, id);
         return AccountResponse.of(view.account(), view.balance());
     }
 
     @GetMapping("/{id}/limits")
-    LimitsResponse limits(@PathVariable UUID id) {
-        return LimitsResponse.of(ledger.limits(id));
+    LimitsResponse limits(@AuthenticationPrincipal Caller caller, @PathVariable UUID id) {
+        return LimitsResponse.of(ledger.limits(caller, id));
     }
 
     @PutMapping("/{id}/limits")
-    LimitsResponse changeLimits(@PathVariable UUID id, @Valid @RequestBody LimitsRequest request) {
+    LimitsResponse changeLimits(@AuthenticationPrincipal Caller caller, @PathVariable UUID id, @Valid @RequestBody LimitsRequest request) {
         TransferLimits limits = new TransferLimits(Money.ofCents(request.dailyCents()), Money.ofCents(request.nightlyCents()));
-        return LimitsResponse.of(ledger.changeLimits(id, limits));
+        return LimitsResponse.of(ledger.changeLimits(caller, id, limits));
     }
 
     @PostMapping("/{id}/block")
-    AccountResponse block(@PathVariable UUID id) {
-        return withBalance(ledger.changeStatus(id, Account.Status.BLOCKED));
+    AccountResponse block(@AuthenticationPrincipal Caller caller, @PathVariable UUID id) {
+        return withBalance(caller, ledger.changeStatus(caller, id, Account.Status.BLOCKED));
     }
 
     @PostMapping("/{id}/unblock")
-    AccountResponse unblock(@PathVariable UUID id) {
-        return withBalance(ledger.changeStatus(id, Account.Status.ACTIVE));
+    AccountResponse unblock(@AuthenticationPrincipal Caller caller, @PathVariable UUID id) {
+        return withBalance(caller, ledger.changeStatus(caller, id, Account.Status.ACTIVE));
     }
 
-    private AccountResponse withBalance(Account account) {
-        return AccountResponse.of(account, ledger.account(account.id()).balance());
+    private AccountResponse withBalance(Caller caller, Account account) {
+        return AccountResponse.of(account, ledger.account(caller, account.id()).balance());
     }
 }

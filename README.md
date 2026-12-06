@@ -36,6 +36,15 @@ Sistemas de conta digital erram sempre nos mesmos lugares: dinheiro em `double`,
 
 ## API
 
+### Autenticação e multi-cliente
+
+Toda rota `/v1/**` exige uma chave de API: `Authorization: Bearer lg_…`. Cada cliente (um banco, uma fintech, um app) só enxerga as próprias contas: conta, lançamento ou transferência de outro cliente responde **404**, como se não existisse. A `Idempotency-Key` é única **por cliente**: dois clientes podem usar a mesma chave sem colidir.
+
+- Só o hash SHA-256 da chave fica no banco (`api_clients`); a chave em claro não é recuperável.
+- Escopo **admin** libera o que é de backoffice: movimentar a conta de sistema (depósito/saque), `PUT /limits`, `block`/`unblock` e `/v1/reconciliation`. Sem ele: **403** `scope_required`.
+- `/actuator/health` é público (probes do orquestrador).
+- No ambiente local o compose liga `DEV_SEED=true` e cria o cliente **Matheus** (admin) com a chave `lg_dev_matheus_123`, impressa pelo `dev.sh`/`dev.ps1`. Em produção `DEV_SEED` fica desligado (padrão) e nada é criado.
+
 | Método | Rota | O que faz |
 |---|---|---|
 | `POST` | `/v1/accounts` | Abre conta de cliente (`holderName`, `document` CPF/CNPJ com ou sem máscara) |
@@ -54,21 +63,23 @@ Sistemas de conta digital erram sempre nos mesmos lugares: dinheiro em `double`,
 A conta `00000000-0000-0000-0000-000000000001` é a **Liquidação** (conta de sistema): é a contrapartida de depósitos e pode ficar negativa.
 
 ```bash
+AUTH='Authorization: Bearer lg_dev_matheus_123'
+
 # abrir duas contas
-curl -s localhost:8060/v1/accounts -H 'Content-Type: application/json' \
+curl -s localhost:8060/v1/accounts -H "$AUTH" -H 'Content-Type: application/json' \
   -d '{"holderName":"Ana","document":"529.982.247-25"}'
-curl -s localhost:8060/v1/accounts -H 'Content-Type: application/json' \
+curl -s localhost:8060/v1/accounts -H "$AUTH" -H 'Content-Type: application/json' \
   -d '{"holderName":"Bia Comércio","document":"11.222.333/0001-81"}'
 
-# depositar R$ 100,00 na Ana (débito na Liquidação, crédito na Ana)
-curl -s localhost:8060/v1/entries -H 'Content-Type: application/json' -d '{
+# depositar R$ 100,00 na Ana (débito na Liquidação, crédito na Ana; exige escopo admin)
+curl -s localhost:8060/v1/entries -H "$AUTH" -H 'Content-Type: application/json' -d '{
   "description":"Depósito",
   "postings":[
     {"accountId":"00000000-0000-0000-0000-000000000001","direction":"DEBIT","amountCents":10000},
     {"accountId":"<ID_ANA>","direction":"CREDIT","amountCents":10000}]}'
 
 # transferir R$ 25,00; repetir o mesmo comando devolve a mesma transferência (200 + Idempotent-Replayed: true)
-curl -si localhost:8060/v1/transfers -H 'Content-Type: application/json' \
+curl -si localhost:8060/v1/transfers -H "$AUTH" -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: pix-2026-12-06-0001' \
   -d '{"fromAccountId":"<ID_ANA>","toAccountId":"<ID_BIA>","amountCents":2500,"description":"Aluguel"}'
 ```
@@ -77,6 +88,8 @@ Erros seguem a RFC 9457 com um `code` estável:
 
 | HTTP | `code` |
 |---|---|
+| 401 | `unauthorized` (sem chave ou chave inválida/inativa) |
+| 403 | `scope_required` (operação de backoffice sem escopo admin) |
 | 400 | `invalid_idempotency_key` (8 a 64 caracteres: letras, números, `. _ : -`), `invalid_cursor` |
 | 404 | `account_not_found`, `entry_not_found`, `transfer_not_found` |
 | 409 | `already_reversed` |
@@ -161,6 +174,7 @@ O script confere o Docker, cria o `.env`, recusa porta ocupada com mensagem clar
 | Serviço | Endereço |
 |---|---|
 | API (saúde) | http://localhost:8060/actuator/health |
+| Chave de API (usuário **Matheus**, admin) | `lg_dev_matheus_123` (`DEV_API_KEY` no `.env`) |
 | PostgreSQL | `localhost:5460`, banco/usuário/senha `ledger` |
 | Kafka | só na rede do compose (`kafka:9092`), tópico `ledger.transfers` |
 

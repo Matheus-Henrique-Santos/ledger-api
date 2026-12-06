@@ -49,6 +49,9 @@ services:
       DATABASE_PASSWORD: ${DB_PASSWORD:-ledger}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       OUTBOX_RELAY_ENABLED: "true"
+      # Só desenvolvimento: cria a chave de API admin do usuário "Matheus"
+      DEV_SEED: ${DEV_SEED:-true}
+      DEV_API_KEY: ${DEV_API_KEY:-lg_dev_matheus_123}
       TZ: America/Sao_Paulo
     ports:
       - "127.0.0.1:${APP_PORT:-8060}:8080"

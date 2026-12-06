@@ -22,6 +22,8 @@ ler_env() {
   DB_PORT="$(grep -E '^DB_PORT=' .env | cut -d= -f2 | tr -d '\r' || true)"
   APP_PORT="${APP_PORT:-8060}"
   DB_PORT="${DB_PORT:-5460}"
+  DEV_API_KEY="$(grep -E '^DEV_API_KEY=' .env | cut -d= -f2 | tr -d '\r' || true)"
+  DEV_API_KEY="${DEV_API_KEY:-lg_dev_matheus_123}"
 }
 
 porta_ocupada() {
@@ -58,6 +60,8 @@ case "$acao" in
     echo "ledger-api no ar:"
     echo "  Saúde:  http://localhost:${APP_PORT}/actuator/health"
     echo "  Banco:  postgresql://ledger@localhost:${DB_PORT}/ledger"
+    echo "  Chave de API (usuário Matheus, admin): ${DEV_API_KEY}"
+    echo "  Exemplo: curl -H 'Authorization: Bearer ${DEV_API_KEY}' http://localhost:${APP_PORT}/v1/reconciliation"
     ;;
   down)
     checar_docker
