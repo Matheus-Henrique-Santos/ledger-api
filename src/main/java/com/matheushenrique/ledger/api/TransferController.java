@@ -5,6 +5,8 @@ import com.matheushenrique.ledger.application.LedgerService;
 import com.matheushenrique.ledger.application.LedgerService.TransferResult;
 import com.matheushenrique.ledger.domain.Money;
 import com.matheushenrique.ledger.domain.Transfer;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -22,6 +24,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -47,8 +50,13 @@ class TransferController {
     }
 
     /** Pedido repetido com a mesma chave devolve 200 com a transferência original e Idempotent-Replayed: true. */
+    @ResponseStatus(HttpStatus.CREATED)
+    @ApiResponse(responseCode = "200", description = "Repetição com a mesma Idempotency-Key e o mesmo corpo: devolve a "
+        + "transferência original com o header Idempotent-Replayed: true")
     @PostMapping
     ResponseEntity<TransferResponse> transfer(@AuthenticationPrincipal Caller caller,
+                                              @Parameter(description = "Chave única por cliente, 8 a 64 caracteres (letras, números, . _ : -)",
+                                                  example = "pix-2026-12-06-0001")
                                               @RequestHeader("Idempotency-Key") String idempotencyKey,
                                               @Valid @RequestBody TransferRequest request) {
         TransferResult result = ledger.transfer(caller, idempotencyKey, request.fromAccountId(), request.toAccountId(),

@@ -6,6 +6,7 @@ import com.matheushenrique.ledger.application.LedgerService.StatementPage;
 import com.matheushenrique.ledger.application.ReconciliationRepository.Report;
 import com.matheushenrique.ledger.domain.LedgerRuleViolation;
 import com.matheushenrique.ledger.domain.LedgerRuleViolation.Code;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Base64;
@@ -55,6 +56,7 @@ class StatementController {
     }
 
     /** Conferência do razão inteiro; 200 se consistente, 409 se algo diverge. */
+    @ApiResponse(responseCode = "409", description = "O razão diverge; o corpo diz onde")
     @GetMapping("/v1/reconciliation")
     ResponseEntity<ReconciliationResponse> reconciliation() {
         Report r = ledger.reconcile();

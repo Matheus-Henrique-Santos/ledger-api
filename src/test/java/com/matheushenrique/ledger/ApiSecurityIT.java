@@ -179,6 +179,29 @@ class ApiSecurityIT {
     }
 
     @Test
+    void protocolErrorsAlsoCarryAStableCode() throws Exception {
+        String ana = openAccount(bankA, "52998224725");
+        String bia = openAccount(bankA, "11222333000181");
+
+        HttpResponse<String> noKey = call(bankA, "POST", "/v1/transfers", transferBody(ana, bia, 100), null);
+        assertThat(noKey.statusCode()).isEqualTo(400);
+        assertThat(noKey.body()).contains("\"code\":\"missing_header\"");
+
+        HttpResponse<String> malformed = call(bankA, "POST", "/v1/transfers", "{nao e json", "malformado-0001");
+        assertThat(malformed.statusCode()).isEqualTo(400);
+        assertThat(malformed.body()).contains("\"code\":\"malformed_body\"");
+
+        HttpResponse<String> invalid = call(bankA, "POST", "/v1/transfers",
+            "{\"fromAccountId\":\"" + ana + "\",\"toAccountId\":\"" + bia + "\",\"description\":\"\"}", "invalido-0001");
+        assertThat(invalid.statusCode()).isEqualTo(400);
+        assertThat(invalid.body()).contains("\"code\":\"validation_failed\"").contains("amountCents");
+
+        HttpResponse<String> badId = call(bankA, "GET", "/v1/accounts/nao-e-uuid", null);
+        assertThat(badId.statusCode()).isEqualTo(400);
+        assertThat(badId.body()).contains("\"code\":\"invalid_parameter\"");
+    }
+
+    @Test
     void devClientIsNotSeededByDefault() {
         long seeded = jdbc.sql("SELECT count(*) FROM api_clients WHERE name = 'Matheus'").query(Long.class).single();
         assertThat(seeded).isZero();

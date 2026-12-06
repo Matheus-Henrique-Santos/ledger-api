@@ -30,7 +30,7 @@ class OpenApiConfig {
                 .type(SecurityScheme.Type.HTTP)
                 .scheme("bearer")
                 .bearerFormat("lg_…")
-                .description("Chave de API do cliente. Local: lg_dev_matheus_123 (DEV_SEED=true).")))
+                .description("Chave de API do cliente (Authorization: Bearer lg_…). Ambiente local: veja o README.")))
             .addSecurityItem(new SecurityRequirement().addList(API_KEY));
     }
 }

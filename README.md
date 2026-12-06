@@ -84,15 +84,15 @@ curl -si localhost:8060/v1/transfers -H "$AUTH" -H 'Content-Type: application/js
   -d '{"fromAccountId":"<ID_ANA>","toAccountId":"<ID_BIA>","amountCents":2500,"description":"Aluguel"}'
 ```
 
-Erros seguem a RFC 9457 com um `code` estável:
+Erros seguem a RFC 9457 (`application/problem+json`) com um `code` estável, também nos erros de protocolo:
 
 | HTTP | `code` |
 |---|---|
 | 401 | `unauthorized` (sem chave ou chave inválida/inativa) |
 | 403 | `scope_required` (operação de backoffice sem escopo admin) |
-| 400 | `invalid_idempotency_key` (8 a 64 caracteres: letras, números, `. _ : -`), `invalid_cursor` |
+| 400 | `validation_failed` (com `errors[]` por campo), `malformed_body`, `missing_header`, `invalid_parameter`, `invalid_idempotency_key` (8 a 64 caracteres: letras, números, `. _ : -`), `invalid_cursor` |
 | 404 | `account_not_found`, `entry_not_found`, `transfer_not_found` |
-| 409 | `already_reversed` |
+| 409 | `already_reversed`, `conflict` (corrida que bateu numa constraint do banco; consulte e tente de novo) |
 | 422 | `insufficient_funds`, `limit_exceeded`, `invalid_limits`, `unbalanced_entry`, `invalid_posting`, `invalid_document`, `account_blocked`, `idempotency_key_reused` |
 
 ### Limites e Pix noturno

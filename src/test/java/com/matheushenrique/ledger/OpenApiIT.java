@@ -34,7 +34,9 @@ class OpenApiIT {
             .contains("\"openapi\":\"3.1")
             .contains("/v1/accounts", "/v1/accounts/{id}/statement", "/v1/transfers", "/v1/entries/{id}/reversal",
                 "/v1/reconciliation")
-            .contains("\"scheme\":\"bearer\"");
+            .contains("\"scheme\":\"bearer\"")
+            .contains("\"201\"", "\"application/problem+json\"", "#/components/schemas/Problem", "Idempotency-Key")
+            .doesNotContain("lg_dev_matheus");
     }
 
     @Test
