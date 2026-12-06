@@ -39,15 +39,17 @@ public class LedgerService {
     private final TransferRepository transfers;
     private final LimitRepository limits;
     private final LimitSettings limitSettings;
+    private final TransferEvents events;
     private final Clock clock;
 
     public LedgerService(AccountRepository accounts, EntryRepository entries, TransferRepository transfers,
-                         LimitRepository limits, LimitSettings limitSettings, Clock clock) {
+                         LimitRepository limits, LimitSettings limitSettings, TransferEvents events, Clock clock) {
         this.accounts = accounts;
         this.entries = entries;
         this.transfers = transfers;
         this.limits = limits;
         this.limitSettings = limitSettings;
+        this.events = events;
         this.clock = clock;
     }
 
@@ -112,6 +114,7 @@ public class LedgerService {
                 view.limits().ensureAllows(amount, view.usedToday(), view.usedTonight());
             }
         });
+        events.transferCompleted(transfer);
         return new TransferResult(transfer, false);
     }
 

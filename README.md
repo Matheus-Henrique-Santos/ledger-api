@@ -2,7 +2,7 @@
 
 Razão contábil de contas digitais em **Java 25 + Spring Boot 4**: lançamentos em partida dobrada imutáveis, transferências idempotentes estilo Pix, concorrência segura sobre PostgreSQL e eventos publicados por outbox transacional.
 
-> Status: **em construção** — fases A a D entregues (fundação, razão em partida dobrada, transferências idempotentes, limites e Pix noturno). O roadmap abaixo mostra o que já existe e o que vem.
+> Status: **em construção** — fases A a E entregues (fundação, razão em partida dobrada, transferências idempotentes, limites e Pix noturno, eventos via outbox + Kafka). O roadmap abaixo mostra o que já existe e o que vem.
 
 ## Por que este projeto
 
@@ -29,7 +29,7 @@ Sistemas de conta digital erram sempre nos mesmos lugares: dinheiro em `double`,
 | B | Contas e lançamentos em partida dobrada | ✅ |
 | C | Transferências com idempotência e teste de concorrência (50 threads, saldo nunca negativo) | ✅ |
 | D | Limites diários e regra de Pix noturno configurável | ✅ |
-| E | Outbox transacional + Kafka (Redpanda no compose) | ⏳ |
+| E | Outbox transacional + Kafka (KRaft no compose) | ✅ |
 | F | Extrato paginado por cursor e conciliação (débitos = créditos) | ⏳ |
 | G | Segurança (chave de API), OpenAPI/Swagger UI | ⏳ |
 | H | Revisão final e validação ponta a ponta | ⏳ |
@@ -97,9 +97,31 @@ Os limites são conferidos com a conta travada, então transferências simultân
 4. Se uma regra falha (saldo insuficiente, conta bloqueada), a transação inteira volta, inclusive a chave: o cliente pode tentar de novo com a mesma chave.
 5. No banco, lançamentos e partidas não aceitam `UPDATE`/`DELETE`, e um gatilho adiado confere no `COMMIT` que cada lançamento fecha em zero, mesmo para quem escreve direto no SQL.
 
+## Eventos (outbox + Kafka)
+
+Cada transferência confirmada grava um evento `TransferCompleted` na tabela `outbox_events` **na mesma transação** do lançamento: se a transferência volta, o evento não existe; replay idempotente e transferência recusada não geram evento.
+
+Um relay agendado publica os pendentes no tópico `ledger.transfers`:
+
+- trava o lote com `FOR UPDATE SKIP LOCKED` (várias instâncias não disputam o mesmo evento);
+- chave da mensagem = conta de origem, então os eventos de uma conta chegam em ordem na mesma partição;
+- produtor idempotente com `acks=all`; `published_at` só é gravado depois do ack do broker;
+- headers `event-id` e `event-type`. A entrega é **at-least-once**: se o processo cair entre o ack e o `COMMIT`, o evento sai de novo, e o consumidor deduplica pelo `event-id`.
+
+```json
+{"eventId":"…","type":"TransferCompleted","transferId":"…","entryId":"…","fromAccountId":"…","toAccountId":"…","amountCents":2500,"occurredAt":"2026-12-06T20:15:00.123456Z"}
+```
+
+Para ver os eventos localmente:
+
+```bash
+docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh \
+  --bootstrap-server kafka:9092 --topic ledger.transfers --from-beginning
+```
+
 ## Stack
 
-Java 25 · Spring Boot 4.2 (Web MVC, Data JDBC, Actuator) · Flyway · PostgreSQL 17 · JUnit 5 · Testcontainers · ArchUnit · Gradle (Kotlin DSL) · Docker Compose · GitHub Actions.
+Java 25 · Spring Boot 4.2 (Web MVC, JDBC, Actuator, Kafka) · Flyway · PostgreSQL 17 · Apache Kafka 4.1 (KRaft) · JUnit 5 · Testcontainers · ArchUnit · Gradle (Kotlin DSL) · Docker Compose · GitHub Actions.
 
 ## Rodar localmente
 
@@ -127,6 +149,7 @@ O script confere o Docker, cria o `.env`, recusa porta ocupada com mensagem clar
 |---|---|
 | API (saúde) | http://localhost:8060/actuator/health |
 | PostgreSQL | `localhost:5460`, banco/usuário/senha `ledger` |
+| Kafka | só na rede do compose (`kafka:9092`), tópico `ledger.transfers` |
 
 As portas ficam presas a `127.0.0.1` e podem ser trocadas no `.env`.
 
@@ -142,9 +165,10 @@ As portas ficam presas a `127.0.0.1` e podem ser trocadas no `.env`.
 - `LedgerApplicationIT`: aplicação sobe contra PostgreSQL real, migrations aplicadas, readiness inclui o banco, 404 em `problem+json`.
 - `LedgerFlowIT`: depósito, transferência, estorno (e estorno repetido → 409), e o banco recusando `UPDATE` e lançamento desbalanceado feito direto no SQL.
 - `LimitWindowTest`, `TransferLimitsIT`: janelas do dia e da noite (20:00/06:00, virada da meia-noite, dia local ≠ dia UTC) com relógio controlável; 20 transferências simultâneas de R$ 600,00 com limite de R$ 5.000,00 → exatamente 8 passam; limites próprios e conta bloqueada.
+- `OutboxKafkaIT`: Kafka real via Testcontainers; 4 transferências confirmadas → exatamente 4 mensagens com `event-id` distintos, nenhuma para o replay nem para a recusada, outbox zerado.
 - `TransferConcurrencyIT`: 50 saques simultâneos de R$ 1,00 numa conta com R$ 10,00 → exatamente 10 passam e o saldo termina em zero; 40 transferências cruzadas A↔B sem deadlock; 20 pedidos simultâneos com a mesma chave → uma transferência só.
 
-O CI roda os testes, valida os scripts (ShellCheck e PSScriptAnalyzer) e executa `./dev.sh` de verdade, como no PC.
+O CI roda os testes, valida os scripts (ShellCheck e PSScriptAnalyzer) e executa `./dev.sh` de verdade, como no PC: abre contas, deposita, transfere (e repete a mesma chave) por HTTP e lê o evento publicado no Kafka.
 
 ## Estrutura
 
@@ -153,7 +177,7 @@ src/main/java/com/matheushenrique/ledger
 ├── api             # HTTP: controllers, DTOs, erros
 ├── application     # casos de uso
 ├── domain          # regras puras (Money, lançamentos, contas)
-└── infrastructure  # PostgreSQL, outbox, Kafka
+└── infrastructure  # PostgreSQL, outbox e relay para o Kafka
 ```
 
 ## Licença

@@ -15,6 +15,14 @@ spring:
   mvc:
     problemdetails:
       enabled: true
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      acks: all
+      properties:
+        enable.idempotence: true
+        delivery.timeout.ms: 15000
+        request.timeout.ms: 5000
 
 server:
   port: ${SERVER_PORT:8080}
@@ -43,6 +51,13 @@ info:
 
 ledger:
   time-zone: America/Sao_Paulo
+  outbox:
+    relay:
+      # Publica os eventos do outbox no Kafka. O compose liga; testes sem Kafka deixam desligado.
+      enabled: ${OUTBOX_RELAY_ENABLED:false}
+    topic: ledger.transfers
+    poll-interval-ms: 500
+    batch-size: 100
   limits:
     # Pix noturno (Bacen): janela das 20:00 às 06:00 com limite próprio, nunca maior que o diário
     night-starts-at: "20:00"

@@ -62,6 +62,22 @@ jobs:
           curl -fsS http://localhost:8060/actuator/health/readiness | tee /dev/stderr | grep -q '"db"'
           docker compose exec -T db psql -U ledger -d ledger -tAc "SELECT value FROM ledger_info WHERE key='currency'" | grep -qx BRL
           ./dev.sh status
+      - name: Transferência ponta a ponta publica o evento no Kafka
+        run: |
+          set -euo pipefail
+          abrir() { curl -fsS localhost:8060/v1/accounts -H 'Content-Type: application/json' -d "$1" | jq -r .id; }
+          ana=$(abrir '{"holderName":"Ana","document":"529.982.247-25"}')
+          bia=$(abrir '{"holderName":"Bia","document":"11.222.333/0001-81"}')
+          curl -fsS localhost:8060/v1/entries -H 'Content-Type: application/json' -d "{\"description\":\"Depósito\",\"postings\":[
+            {\"accountId\":\"00000000-0000-0000-0000-000000000001\",\"direction\":\"DEBIT\",\"amountCents\":10000},
+            {\"accountId\":\"$ana\",\"direction\":\"CREDIT\",\"amountCents\":10000}]}" > /dev/null
+          corpo="{\"fromAccountId\":\"$ana\",\"toAccountId\":\"$bia\",\"amountCents\":2500,\"description\":\"Aluguel\"}"
+          transfer=$(curl -fsS localhost:8060/v1/transfers -H 'Content-Type: application/json' -H 'Idempotency-Key: smoke-0001' -d "$corpo" | jq -r .id)
+          test "$(curl -fsS -o /dev/null -w '%{http_code}' localhost:8060/v1/transfers -H 'Content-Type: application/json' -H 'Idempotency-Key: smoke-0001' -d "$corpo")" = 200
+          test "$(curl -fsS localhost:8060/v1/accounts/$bia | jq .balanceCents)" = 2500
+          docker compose exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server kafka:9092 \
+            --topic ledger.transfers --from-beginning --max-messages 1 --timeout-ms 30000 | tee evento.json
+          grep -q "$transfer" evento.json
       - name: Recusa porta ocupada por outro processo
         run: |
           ./dev.sh down
