@@ -31,7 +31,7 @@ Sistemas de conta digital erram sempre nos mesmos lugares: dinheiro em `double`,
 | D | Limites diários e regra de Pix noturno configurável | ✅ |
 | E | Outbox transacional + Kafka (KRaft no compose) | ✅ |
 | F | Extrato paginado por cursor e conciliação (débitos = créditos) | ✅ |
-| G | Segurança (chave de API), OpenAPI/Swagger UI | ⏳ |
+| G | Segurança (chave de API multi-cliente, escopo admin), OpenAPI/Swagger UI | ✅ |
 | H | Revisão final e validação ponta a ponta | ⏳ |
 
 ## API
@@ -42,7 +42,7 @@ Toda rota `/v1/**` exige uma chave de API: `Authorization: Bearer lg_…`. Cada 
 
 - Só o hash SHA-256 da chave fica no banco (`api_clients`); a chave em claro não é recuperável.
 - Escopo **admin** libera o que é de backoffice: movimentar a conta de sistema (depósito/saque), `PUT /limits`, `block`/`unblock` e `/v1/reconciliation`. Sem ele: **403** `scope_required`.
-- `/actuator/health` é público (probes do orquestrador).
+- `/actuator/health`, o contrato OpenAPI (`/v3/api-docs`) e a Swagger UI (`/swagger-ui.html`) são públicos; na Swagger UI, use **Authorize** com a chave.
 - No ambiente local o compose liga `DEV_SEED=true` e cria o cliente **Matheus** (admin) com a chave `lg_dev_matheus_123`, impressa pelo `dev.sh`/`dev.ps1`. Em produção `DEV_SEED` fica desligado (padrão) e nada é criado.
 
 | Método | Rota | O que faz |
@@ -174,6 +174,7 @@ O script confere o Docker, cria o `.env`, recusa porta ocupada com mensagem clar
 | Serviço | Endereço |
 |---|---|
 | API (saúde) | http://localhost:8060/actuator/health |
+| Swagger UI | http://localhost:8060/swagger-ui.html |
 | Chave de API (usuário **Matheus**, admin) | `lg_dev_matheus_123` (`DEV_API_KEY` no `.env`) |
 | PostgreSQL | `localhost:5460`, banco/usuário/senha `ledger` |
 | Kafka | só na rede do compose (`kafka:9092`), tópico `ledger.transfers` |

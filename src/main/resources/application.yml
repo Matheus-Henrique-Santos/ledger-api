@@ -68,3 +68,11 @@ ledger:
     night-ends-at: "06:00"
     daily-cents: 500000
     nightly-cents: 100000
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    persist-authorization: true
+  default-produces-media-type: application/json
