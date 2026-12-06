@@ -17,7 +17,7 @@ class LedgerExceptionHandler {
         HttpStatus status = switch (violation.code()) {
             case ACCOUNT_NOT_FOUND, ENTRY_NOT_FOUND, TRANSFER_NOT_FOUND -> HttpStatus.NOT_FOUND;
             case ALREADY_REVERSED -> HttpStatus.CONFLICT;
-            case INVALID_IDEMPOTENCY_KEY -> HttpStatus.BAD_REQUEST;
+            case INVALID_IDEMPOTENCY_KEY, INVALID_CURSOR -> HttpStatus.BAD_REQUEST;
             case INVALID_DOCUMENT, INVALID_POSTING, UNBALANCED_ENTRY, INSUFFICIENT_FUNDS, ACCOUNT_BLOCKED,
                  IDEMPOTENCY_KEY_REUSED, LIMIT_EXCEEDED, INVALID_LIMITS -> HttpStatus.UNPROCESSABLE_CONTENT;
         };

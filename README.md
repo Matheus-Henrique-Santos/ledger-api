@@ -2,7 +2,7 @@
 
 Razão contábil de contas digitais em **Java 25 + Spring Boot 4**: lançamentos em partida dobrada imutáveis, transferências idempotentes estilo Pix, concorrência segura sobre PostgreSQL e eventos publicados por outbox transacional.
 
-> Status: **em construção** — fases A a E entregues (fundação, razão em partida dobrada, transferências idempotentes, limites e Pix noturno, eventos via outbox + Kafka). O roadmap abaixo mostra o que já existe e o que vem.
+> Status: **em construção** — fases A a F entregues (fundação, razão em partida dobrada, transferências idempotentes, limites e Pix noturno, eventos via outbox + Kafka, extrato e conciliação). O roadmap abaixo mostra o que já existe e o que vem.
 
 ## Por que este projeto
 
@@ -30,7 +30,7 @@ Sistemas de conta digital erram sempre nos mesmos lugares: dinheiro em `double`,
 | C | Transferências com idempotência e teste de concorrência (50 threads, saldo nunca negativo) | ✅ |
 | D | Limites diários e regra de Pix noturno configurável | ✅ |
 | E | Outbox transacional + Kafka (KRaft no compose) | ✅ |
-| F | Extrato paginado por cursor e conciliação (débitos = créditos) | ⏳ |
+| F | Extrato paginado por cursor e conciliação (débitos = créditos) | ✅ |
 | G | Segurança (chave de API), OpenAPI/Swagger UI | ⏳ |
 | H | Revisão final e validação ponta a ponta | ⏳ |
 
@@ -45,6 +45,8 @@ Sistemas de conta digital erram sempre nos mesmos lugares: dinheiro em `double`,
 | `GET` | `/v1/accounts/{id}/limits` | Limites diário e noturno, quanto já saiu e quanto resta |
 | `PUT` | `/v1/accounts/{id}/limits` | Define limites próprios (`dailyCents`, `nightlyCents`; noturno ≤ diário) |
 | `POST` | `/v1/accounts/{id}/block` · `/unblock` | Bloqueia/desbloqueia a conta (bloqueada não movimenta) |
+| `GET` | `/v1/accounts/{id}/statement?limit=&cursor=` | Extrato do mais recente ao mais antigo, com saldo após cada linha; `nextCursor` opaco para a próxima página |
+| `GET` | `/v1/reconciliation` | Confere o razão inteiro (200 consistente, 409 se algo diverge) |
 | `POST` | `/v1/entries` | Lançamento manual em partida dobrada (2+ partidas que fecham em zero) |
 | `GET` | `/v1/entries/{id}` | Consulta um lançamento |
 | `POST` | `/v1/entries/{id}/reversal` | Estorna um lançamento (uma vez só) |
@@ -75,7 +77,7 @@ Erros seguem a RFC 9457 com um `code` estável:
 
 | HTTP | `code` |
 |---|---|
-| 400 | `invalid_idempotency_key` (8 a 64 caracteres: letras, números, `. _ : -`) |
+| 400 | `invalid_idempotency_key` (8 a 64 caracteres: letras, números, `. _ : -`), `invalid_cursor` |
 | 404 | `account_not_found`, `entry_not_found`, `transfer_not_found` |
 | 409 | `already_reversed` |
 | 422 | `insufficient_funds`, `limit_exceeded`, `invalid_limits`, `unbalanced_entry`, `invalid_posting`, `invalid_document`, `account_blocked`, `idempotency_key_reused` |
@@ -96,6 +98,17 @@ Os limites são conferidos com a conta travada, então transferências simultân
 3. As contas envolvidas são travadas com `SELECT … FOR UPDATE` em ordem de id, então A→B e B→A ao mesmo tempo não geram deadlock.
 4. Se uma regra falha (saldo insuficiente, conta bloqueada), a transação inteira volta, inclusive a chave: o cliente pode tentar de novo com a mesma chave.
 5. No banco, lançamentos e partidas não aceitam `UPDATE`/`DELETE`, e um gatilho adiado confere no `COMMIT` que cada lançamento fecha em zero, mesmo para quem escreve direto no SQL.
+
+## Conciliação
+
+`GET /v1/reconciliation` e um job agendado (a cada 5 min) conferem:
+
+- soma de todas as partidas = 0 (débitos = créditos no razão inteiro);
+- nenhum lançamento desbalanceado ou com menos de duas partidas;
+- nenhum lançamento sem partidas;
+- toda transferência tem débito na origem e crédito no destino com o mesmo valor.
+
+O último resultado do job aparece em `/actuator/health` como componente `ledger` (DOWN se algo diverge) e divergências vão para o log como erro.
 
 ## Eventos (outbox + Kafka)
 
@@ -165,6 +178,7 @@ As portas ficam presas a `127.0.0.1` e podem ser trocadas no `.env`.
 - `LedgerApplicationIT`: aplicação sobe contra PostgreSQL real, migrations aplicadas, readiness inclui o banco, 404 em `problem+json`.
 - `LedgerFlowIT`: depósito, transferência, estorno (e estorno repetido → 409), e o banco recusando `UPDATE` e lançamento desbalanceado feito direto no SQL.
 - `LimitWindowTest`, `TransferLimitsIT`: janelas do dia e da noite (20:00/06:00, virada da meia-noite, dia local ≠ dia UTC) com relógio controlável; 20 transferências simultâneas de R$ 600,00 com limite de R$ 5.000,00 → exatamente 8 passam; limites próprios e conta bloqueada.
+- `StatementReconciliationIT`: 25 lançamentos em páginas de 10 → 10/10/5 sem repetição nem buraco e saldo após cada linha correto; cursor inválido → 400; lançamento forjado sem partidas → conciliação 409 e health `ledger` DOWN.
 - `OutboxKafkaIT`: Kafka real via Testcontainers; 4 transferências confirmadas → exatamente 4 mensagens com `event-id` distintos, nenhuma para o replay nem para a recusada, outbox zerado.
 - `TransferConcurrencyIT`: 50 saques simultâneos de R$ 1,00 numa conta com R$ 10,00 → exatamente 10 passam e o saldo termina em zero; 40 transferências cruzadas A↔B sem deadlock; 20 pedidos simultâneos com a mesma chave → uma transferência só.
 

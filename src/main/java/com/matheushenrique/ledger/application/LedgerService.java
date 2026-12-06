@@ -40,16 +40,21 @@ public class LedgerService {
     private final LimitRepository limits;
     private final LimitSettings limitSettings;
     private final TransferEvents events;
+    private final StatementRepository statements;
+    private final ReconciliationRepository reconciliation;
     private final Clock clock;
 
     public LedgerService(AccountRepository accounts, EntryRepository entries, TransferRepository transfers,
-                         LimitRepository limits, LimitSettings limitSettings, TransferEvents events, Clock clock) {
+                         LimitRepository limits, LimitSettings limitSettings, TransferEvents events, StatementRepository statements,
+                         ReconciliationRepository reconciliation, Clock clock) {
         this.accounts = accounts;
         this.entries = entries;
         this.transfers = transfers;
         this.limits = limits;
         this.limitSettings = limitSettings;
         this.events = events;
+        this.statements = statements;
+        this.reconciliation = reconciliation;
         this.clock = clock;
     }
 
@@ -145,6 +150,25 @@ public class LedgerService {
         Account account = lock(accountId);
         accounts.updateStatus(accountId, status);
         return new Account(account.id(), account.holderName(), account.document(), account.type(), status, account.createdAt());
+    }
+
+    /** Página do extrato; nextCursor é o seq a passar na próxima chamada, ou null se acabou. */
+    public record StatementPage(List<StatementRepository.Line> lines, Long nextBeforeSeq) {}
+
+    @Transactional(readOnly = true)
+    public StatementPage statement(UUID accountId, Long beforeSeq, int limit) {
+        accounts.findById(accountId).orElseThrow(() -> accountNotFound(accountId));
+        List<StatementRepository.Line> lines = statements.page(accountId, beforeSeq, limit + 1);
+        if (lines.size() > limit) {
+            List<StatementRepository.Line> page = lines.subList(0, limit);
+            return new StatementPage(List.copyOf(page), page.get(limit - 1).seq());
+        }
+        return new StatementPage(lines, null);
+    }
+
+    @Transactional(readOnly = true)
+    public ReconciliationRepository.Report reconcile() {
+        return reconciliation.run();
     }
 
     private Account lock(UUID accountId) {
