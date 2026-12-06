@@ -192,7 +192,7 @@ class ApiSecurityIT {
         assertThat(malformed.body()).contains("\"code\":\"malformed_body\"");
 
         HttpResponse<String> invalid = call(bankA, "POST", "/v1/transfers",
-            "{\"fromAccountId\":\"" + ana + "\",\"toAccountId\":\"" + bia + "\",\"description\":\"\"}", "invalido-0001");
+            "{\"fromAccountId\":\"" + ana + "\",\"toAccountId\":\"" + bia + "\",\"amountCents\":0,\"description\":\"\"}", "invalido-0001");
         assertThat(invalid.statusCode()).isEqualTo(400);
         assertThat(invalid.body()).contains("\"code\":\"validation_failed\"").contains("amountCents");
 
