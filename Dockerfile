@@ -18,6 +18,7 @@ COPY --from=build /extracted/application/ ./
 USER ledger
 EXPOSE 8080
 ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError"
+# A imagem JRE não traz curl: o healthcheck fala HTTP direto pelo /dev/tcp do bash.
 HEALTHCHECK --interval=5s --timeout=3s --start-period=40s --retries=12 \
-    CMD curl -fsS http://localhost:8080/actuator/health/readiness || exit 1
+    CMD ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /actuator/health/readiness HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q ' 200 '"]
 ENTRYPOINT ["java", "org.springframework.boot.loader.launch.JarLauncher"]
