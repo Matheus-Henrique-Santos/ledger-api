@@ -114,7 +114,10 @@ class ApiSecurityIT {
         assertThat(call(bankB, "GET", "/v1/accounts/" + ana + "/statement", null).statusCode()).isEqualTo(404);
         assertThat(call(bankB, "GET", "/v1/accounts/" + ana + "/limits", null).statusCode()).isEqualTo(404);
         assertThat(call(bankB, "GET", "/v1/entries/" + deposit, null).statusCode()).isEqualTo(404);
-        assertThat(call(bankB, "POST", "/v1/entries/" + deposit + "/reversal", null).statusCode()).isEqualTo(404);
+        assertThat(call(bankB, "POST", "/v1/entries/" + deposit + "/reversal", null).statusCode()).isEqualTo(403);
+        String bankD = clients.register("Banco D", true).apiKey();
+        assertThat(call(bankD, "POST", "/v1/entries/" + deposit + "/reversal", null).statusCode())
+            .as("admin de outro cliente também não estorna").isEqualTo(404);
         assertThat(call(bankB, "GET", "/v1/transfers/" + transferId, null).statusCode()).isEqualTo(404);
 
         String carla = openAccount(bankB, "39053344705");
@@ -153,11 +156,26 @@ class ApiSecurityIT {
             "{\"dailyCents\":1000,\"nightlyCents\":500}").statusCode()).isEqualTo(403);
         assertThat(call(bankB, "POST", "/v1/accounts/" + conta + "/block", null).statusCode()).isEqualTo(403);
 
+        assertThat(call(bankB, "HEAD", "/v1/reconciliation", null).statusCode()).as("HEAD não escapa do admin").isEqualTo(403);
+
         HttpResponse<String> mint = deposit(bankB, conta, 1_000);
         assertThat(mint.statusCode()).as("cliente comum não cria dinheiro pela conta de sistema").isEqualTo(403);
         assertThat(mint.body()).contains("\"code\":\"scope_required\"");
 
         assertThat(call(bankA, "GET", "/v1/reconciliation", null).statusCode()).isEqualTo(200);
+    }
+
+    @Test
+    void customerToCustomerMovesOnlyThroughTransfersSoLimitsApply() throws Exception {
+        String origem = openAccount(bankB, "52998224725");
+        String destino = openAccount(bankB, "11222333000181");
+        HttpResponse<String> manual = call(bankB, "POST", "/v1/entries", """
+            {"description":"Contorno de limite","postings":[
+              {"accountId":"%s","direction":"DEBIT","amountCents":100},
+              {"accountId":"%s","direction":"CREDIT","amountCents":100}]}
+            """.formatted(origem, destino));
+        assertThat(manual.statusCode()).as("lançamento manual é backoffice").isEqualTo(403);
+        assertThat(manual.body()).contains("\"code\":\"scope_required\"");
     }
 
     @Test

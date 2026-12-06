@@ -41,7 +41,7 @@ Sistemas de conta digital erram sempre nos mesmos lugares: dinheiro em `double`,
 Toda rota `/v1/**` exige uma chave de API: `Authorization: Bearer lg_…`. Cada cliente (um banco, uma fintech, um app) só enxerga as próprias contas: conta, lançamento ou transferência de outro cliente responde **404**, como se não existisse. A `Idempotency-Key` é única **por cliente**: dois clientes podem usar a mesma chave sem colidir.
 
 - Só o hash SHA-256 da chave fica no banco (`api_clients`); a chave em claro não é recuperável.
-- Escopo **admin** libera o que é de backoffice: movimentar a conta de sistema (depósito/saque), `PUT /limits`, `block`/`unblock` e `/v1/reconciliation`. Sem ele: **403** `scope_required`.
+- Escopo **admin** libera o que é de backoffice: lançamento manual e estorno (`/v1/entries`, inclusive depósito/saque pela conta de sistema), `PUT /limits`, `block`/`unblock` e `/v1/reconciliation`. Sem ele: **403** `scope_required`. Entre contas de cliente, dinheiro só se move por `/v1/transfers`, onde valem limites e idempotência.
 - `/actuator/health`, o contrato OpenAPI (`/v3/api-docs`) e a Swagger UI (`/swagger-ui.html`) são públicos; na Swagger UI, use **Authorize** com a chave.
 - No ambiente local o compose liga `DEV_SEED=true` e cria o cliente **Matheus** (admin) com a chave `lg_dev_matheus_123`, impressa pelo `dev.sh`/`dev.ps1`. Em produção `DEV_SEED` fica desligado (padrão) e nada é criado.
 
@@ -56,9 +56,9 @@ Toda rota `/v1/**` exige uma chave de API: `Authorization: Bearer lg_…`. Cada 
 | `POST` | `/v1/accounts/{id}/block` · `/unblock` | Bloqueia/desbloqueia a conta (bloqueada não movimenta) |
 | `GET` | `/v1/accounts/{id}/statement?limit=&cursor=` | Extrato do mais recente ao mais antigo, com saldo após cada linha; `nextCursor` opaco para a próxima página |
 | `GET` | `/v1/reconciliation` | Confere o razão inteiro (200 consistente, 409 se algo diverge) |
-| `POST` | `/v1/entries` | Lançamento manual em partida dobrada (2+ partidas que fecham em zero) |
+| `POST` | `/v1/entries` | Lançamento manual em partida dobrada (2+ partidas que fecham em zero) — admin |
 | `GET` | `/v1/entries/{id}` | Consulta um lançamento |
-| `POST` | `/v1/entries/{id}/reversal` | Estorna um lançamento (uma vez só) |
+| `POST` | `/v1/entries/{id}/reversal` | Estorna um lançamento (uma vez só) — admin |
 
 A conta `00000000-0000-0000-0000-000000000001` é a **Liquidação** (conta de sistema): é a contrapartida de depósitos e pode ficar negativa.
 

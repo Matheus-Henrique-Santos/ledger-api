@@ -16,7 +16,9 @@ import org.springframework.security.web.access.intercept.AuthorizationFilter;
 
 /**
  * Autenticação por chave de API (Authorization: Bearer lg_…), sem sessão nem cookie.
- * Saúde, OpenAPI e Swagger UI são públicos; conciliação, limites e bloqueio exigem escopo admin.
+ * Saúde, OpenAPI e Swagger UI são públicos. Exigem escopo admin: conciliação, limites, bloqueio e lançamento
+ * manual/estorno (movimentar conta de cliente fora de /v1/transfers furaria limites e idempotência).
+ * Rotas admin só de leitura casam por caminho, sem método, para HEAD/OPTIONS não escaparem da regra.
  */
 @Configuration
 class SecurityConfig {
@@ -40,9 +42,10 @@ class SecurityConfig {
             .authorizeHttpRequests(auth -> auth
                 .requestMatchers("/error", "/actuator/health", "/actuator/health/**", "/actuator/info",
                     "/v3/api-docs", "/v3/api-docs/**", "/swagger-ui.html", "/swagger-ui/**").permitAll()
-                .requestMatchers(HttpMethod.GET, "/v1/reconciliation").hasAuthority(ADMIN)
+                .requestMatchers("/v1/reconciliation", "/v1/accounts/*/block", "/v1/accounts/*/unblock",
+                    "/v1/entries/*/reversal").hasAuthority(ADMIN)
                 .requestMatchers(HttpMethod.PUT, "/v1/accounts/*/limits").hasAuthority(ADMIN)
-                .requestMatchers(HttpMethod.POST, "/v1/accounts/*/block", "/v1/accounts/*/unblock").hasAuthority(ADMIN)
+                .requestMatchers(HttpMethod.POST, "/v1/entries").hasAuthority(ADMIN)
                 .anyRequest().authenticated())
             .addFilterBefore(new ApiKeyAuthenticationFilter(clients, unauthorized), AuthorizationFilter.class)
             .exceptionHandling(errors -> errors.authenticationEntryPoint(unauthorized).accessDeniedHandler(forbidden));
