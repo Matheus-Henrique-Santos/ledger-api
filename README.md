@@ -2,7 +2,7 @@
 
 Razão contábil de contas digitais em **Java 25 + Spring Boot 4**: lançamentos em partida dobrada imutáveis, transferências idempotentes estilo Pix, concorrência segura sobre PostgreSQL e eventos publicados por outbox transacional.
 
-> Status: **em construção** — fase A (fundação) entregue. O roadmap abaixo mostra o que já existe e o que vem.
+> Status: **em construção** — fases A a C entregues (fundação, razão em partida dobrada, transferências idempotentes). O roadmap abaixo mostra o que já existe e o que vem.
 
 ## Por que este projeto
 
@@ -26,13 +26,64 @@ Sistemas de conta digital erram sempre nos mesmos lugares: dinheiro em `double`,
 | Fase | Conteúdo | Status |
 |---|---|---|
 | A | Fundação: Gradle, Spring Boot 4, Flyway, PostgreSQL 17, Testcontainers, ArchUnit, Docker, CI, scripts de dev | ✅ |
-| B | Contas e lançamentos em partida dobrada | ⏳ |
-| C | Transferências com idempotência e teste de concorrência (50 threads, saldo nunca negativo) | ⏳ |
+| B | Contas e lançamentos em partida dobrada | ✅ |
+| C | Transferências com idempotência e teste de concorrência (50 threads, saldo nunca negativo) | ✅ |
 | D | Limites diários e regra de Pix noturno configurável | ⏳ |
 | E | Outbox transacional + Kafka (Redpanda no compose) | ⏳ |
 | F | Extrato paginado por cursor e conciliação (débitos = créditos) | ⏳ |
 | G | Segurança (chave de API), OpenAPI/Swagger UI | ⏳ |
 | H | Revisão final e validação ponta a ponta | ⏳ |
+
+## API
+
+| Método | Rota | O que faz |
+|---|---|---|
+| `POST` | `/v1/accounts` | Abre conta de cliente (`holderName`, `document` CPF/CNPJ com ou sem máscara) |
+| `GET` | `/v1/accounts/{id}` | Conta com saldo (`balanceCents` e `balance`) |
+| `POST` | `/v1/transfers` | Transferência entre contas; exige `Idempotency-Key` |
+| `GET` | `/v1/transfers/{id}` | Consulta uma transferência |
+| `POST` | `/v1/entries` | Lançamento manual em partida dobrada (2+ partidas que fecham em zero) |
+| `GET` | `/v1/entries/{id}` | Consulta um lançamento |
+| `POST` | `/v1/entries/{id}/reversal` | Estorna um lançamento (uma vez só) |
+
+A conta `00000000-0000-0000-0000-000000000001` é a **Liquidação** (conta de sistema): é a contrapartida de depósitos e pode ficar negativa.
+
+```bash
+# abrir duas contas
+curl -s localhost:8060/v1/accounts -H 'Content-Type: application/json' \
+  -d '{"holderName":"Ana","document":"529.982.247-25"}'
+curl -s localhost:8060/v1/accounts -H 'Content-Type: application/json' \
+  -d '{"holderName":"Bia Comércio","document":"11.222.333/0001-81"}'
+
+# depositar R$ 100,00 na Ana (débito na Liquidação, crédito na Ana)
+curl -s localhost:8060/v1/entries -H 'Content-Type: application/json' -d '{
+  "description":"Depósito",
+  "postings":[
+    {"accountId":"00000000-0000-0000-0000-000000000001","direction":"DEBIT","amountCents":10000},
+    {"accountId":"<ID_ANA>","direction":"CREDIT","amountCents":10000}]}'
+
+# transferir R$ 25,00; repetir o mesmo comando devolve a mesma transferência (200 + Idempotent-Replayed: true)
+curl -si localhost:8060/v1/transfers -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: pix-2026-12-06-0001' \
+  -d '{"fromAccountId":"<ID_ANA>","toAccountId":"<ID_BIA>","amountCents":2500,"description":"Aluguel"}'
+```
+
+Erros seguem a RFC 9457 com um `code` estável:
+
+| HTTP | `code` |
+|---|---|
+| 400 | `invalid_idempotency_key` (8 a 64 caracteres: letras, números, `. _ : -`) |
+| 404 | `account_not_found`, `entry_not_found`, `transfer_not_found` |
+| 409 | `already_reversed` |
+| 422 | `insufficient_funds`, `unbalanced_entry`, `invalid_posting`, `invalid_document`, `account_blocked`, `idempotency_key_reused` |
+
+### Como a idempotência e a concorrência funcionam
+
+1. A transferência grava a `Idempotency-Key` (índice único) **antes** de travar as contas. Dois pedidos simultâneos com a mesma chave: o segundo espera o primeiro terminar e devolve o mesmo resultado.
+2. A mesma chave com outro conteúdo (valor, contas, descrição) é recusada: o pedido guarda um hash SHA-256 do conteúdo.
+3. As contas envolvidas são travadas com `SELECT … FOR UPDATE` em ordem de id, então A→B e B→A ao mesmo tempo não geram deadlock.
+4. Se uma regra falha (saldo insuficiente, conta bloqueada), a transação inteira volta, inclusive a chave: o cliente pode tentar de novo com a mesma chave.
+5. No banco, lançamentos e partidas não aceitam `UPDATE`/`DELETE`, e um gatilho adiado confere no `COMMIT` que cada lançamento fecha em zero, mesmo para quem escreve direto no SQL.
 
 ## Stack
 
@@ -75,7 +126,10 @@ As portas ficam presas a `127.0.0.1` e podem ser trocadas no `.env`.
 
 - `MoneyTest`: conversão de texto sem ponto flutuante, aritmética exata e estouro.
 - `ArchitectureTest`: domínio livre de framework e camadas apontando para dentro.
+- `DocumentTest`, `JournalEntryTest`, `TransferTest`: CPF/CNPJ, partida dobrada, estorno, saldo de cliente nunca negativo.
 - `LedgerApplicationIT`: aplicação sobe contra PostgreSQL real, migrations aplicadas, readiness inclui o banco, 404 em `problem+json`.
+- `LedgerFlowIT`: depósito, transferência, estorno (e estorno repetido → 409), e o banco recusando `UPDATE` e lançamento desbalanceado feito direto no SQL.
+- `TransferConcurrencyIT`: 50 saques simultâneos de R$ 1,00 numa conta com R$ 10,00 → exatamente 10 passam e o saldo termina em zero; 40 transferências cruzadas A↔B sem deadlock; 20 pedidos simultâneos com a mesma chave → uma transferência só.
 
 O CI roda os testes, valida os scripts (ShellCheck e PSScriptAnalyzer) e executa `./dev.sh` de verdade, como no PC.
 

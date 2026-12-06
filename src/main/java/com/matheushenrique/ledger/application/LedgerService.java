@@ -7,7 +7,10 @@ import com.matheushenrique.ledger.domain.LedgerRuleViolation;
 import com.matheushenrique.ledger.domain.LedgerRuleViolation.Code;
 import com.matheushenrique.ledger.domain.Money;
 import com.matheushenrique.ledger.domain.Posting;
+import com.matheushenrique.ledger.domain.Transfer;
 import java.time.Clock;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -22,19 +25,24 @@ public class LedgerService {
 
     public record AccountView(Account account, Money balance) {}
 
+    /** Resultado de uma transferência; replayed indica que a chave já tinha sido usada com o mesmo pedido. */
+    public record TransferResult(Transfer transfer, boolean replayed) {}
+
     private final AccountRepository accounts;
     private final EntryRepository entries;
+    private final TransferRepository transfers;
     private final Clock clock;
 
-    public LedgerService(AccountRepository accounts, EntryRepository entries, Clock clock) {
+    public LedgerService(AccountRepository accounts, EntryRepository entries, TransferRepository transfers, Clock clock) {
         this.accounts = accounts;
         this.entries = entries;
+        this.transfers = transfers;
         this.clock = clock;
     }
 
     @Transactional
     public Account openCustomerAccount(String holderName, String document) {
-        Account account = Account.openCustomer(UUID.randomUUID(), holderName, Document.of(document), clock.instant());
+        Account account = Account.openCustomer(UUID.randomUUID(), holderName, Document.of(document), now());
         accounts.insert(account);
         return account;
     }
@@ -47,7 +55,7 @@ public class LedgerService {
 
     @Transactional
     public JournalEntry post(String description, List<Posting> postings) {
-        JournalEntry entry = JournalEntry.post(UUID.randomUUID(), description, postings, clock.instant());
+        JournalEntry entry = JournalEntry.post(UUID.randomUUID(), description, postings, now());
         apply(entry);
         return entry;
     }
@@ -64,9 +72,37 @@ public class LedgerService {
     @Transactional
     public JournalEntry reverse(UUID entryId) {
         JournalEntry original = entries.findById(entryId).orElseThrow(() -> entryNotFound(entryId));
-        JournalEntry reversal = original.reversal(UUID.randomUUID(), clock.instant());
+        JournalEntry reversal = original.reversal(UUID.randomUUID(), now());
         apply(reversal);
         return reversal;
+    }
+
+    /**
+     * Transfere entre contas com idempotência. A chave é reservada antes de travar as contas: um pedido
+     * repetido (mesmo concorrente) devolve a transferência original. Se uma regra for violada, a transação
+     * inteira volta, inclusive a chave, e o cliente pode tentar de novo.
+     */
+    @Transactional
+    public TransferResult transfer(String idempotencyKey, UUID from, UUID to, Money amount, String description) {
+        Transfer transfer = Transfer.request(idempotencyKey, from, to, amount, description, now());
+        String fingerprint = transfer.fingerprint();
+        if (!transfers.tryInsert(transfer, fingerprint)) {
+            TransferRepository.Stored stored = transfers.findByKey(idempotencyKey)
+                .orElseThrow(() -> new IllegalStateException("chave " + idempotencyKey + " em conflito mas não encontrada"));
+            if (!stored.fingerprint().equals(fingerprint)) {
+                throw new LedgerRuleViolation(Code.IDEMPOTENCY_KEY_REUSED,
+                    "Idempotency-Key já usada em outra transferência com dados diferentes");
+            }
+            return new TransferResult(stored.transfer(), true);
+        }
+        apply(transfer.toEntry());
+        return new TransferResult(transfer, false);
+    }
+
+    @Transactional(readOnly = true)
+    public Transfer findTransfer(UUID id) {
+        return transfers.findById(id).orElseThrow(
+            () -> new LedgerRuleViolation(Code.TRANSFER_NOT_FOUND, "transferência " + id + " não encontrada"));
     }
 
     private void apply(JournalEntry entry) {
@@ -83,6 +119,11 @@ public class LedgerService {
         }
         net.forEach((id, delta) -> locked.get(id).ensureCanMove(accounts.balanceOf(id), delta));
         entries.insert(entry);
+    }
+
+    /** Instante com a precisão do PostgreSQL (microssegundos), para a resposta repetida ser idêntica à original. */
+    private Instant now() {
+        return clock.instant().truncatedTo(ChronoUnit.MICROS);
     }
 
     private static LedgerRuleViolation accountNotFound(UUID id) {

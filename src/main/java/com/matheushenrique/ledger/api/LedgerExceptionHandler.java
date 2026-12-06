@@ -15,10 +15,11 @@ class LedgerExceptionHandler {
     @ExceptionHandler(LedgerRuleViolation.class)
     ProblemDetail ruleViolated(LedgerRuleViolation violation) {
         HttpStatus status = switch (violation.code()) {
-            case ACCOUNT_NOT_FOUND, ENTRY_NOT_FOUND -> HttpStatus.NOT_FOUND;
+            case ACCOUNT_NOT_FOUND, ENTRY_NOT_FOUND, TRANSFER_NOT_FOUND -> HttpStatus.NOT_FOUND;
             case ALREADY_REVERSED -> HttpStatus.CONFLICT;
-            case INVALID_DOCUMENT, INVALID_POSTING, UNBALANCED_ENTRY, INSUFFICIENT_FUNDS, ACCOUNT_BLOCKED ->
-                HttpStatus.UNPROCESSABLE_CONTENT;
+            case INVALID_IDEMPOTENCY_KEY -> HttpStatus.BAD_REQUEST;
+            case INVALID_DOCUMENT, INVALID_POSTING, UNBALANCED_ENTRY, INSUFFICIENT_FUNDS, ACCOUNT_BLOCKED,
+                 IDEMPOTENCY_KEY_REUSED -> HttpStatus.UNPROCESSABLE_CONTENT;
         };
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, violation.getMessage());
         problem.setTitle(violation.code().name().toLowerCase(Locale.ROOT).replace('_', ' '));

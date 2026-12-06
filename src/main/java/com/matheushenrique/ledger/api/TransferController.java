@@ -1,0 +1,64 @@
+package com.matheushenrique.ledger.api;
+
+import com.matheushenrique.ledger.application.LedgerService;
+import com.matheushenrique.ledger.application.LedgerService.TransferResult;
+import com.matheushenrique.ledger.domain.Money;
+import com.matheushenrique.ledger.domain.Transfer;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
+import java.net.URI;
+import java.time.Instant;
+import java.util.UUID;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("/v1/transfers")
+class TransferController {
+
+    record TransferRequest(@NotNull UUID fromAccountId, @NotNull UUID toAccountId, @Positive long amountCents,
+                           @NotBlank @Size(max = 140) String description) {}
+
+    record TransferResponse(UUID id, UUID fromAccountId, UUID toAccountId, long amountCents, String amount,
+                            String description, UUID entryId, Instant createdAt) {
+
+        static TransferResponse of(Transfer t) {
+            return new TransferResponse(t.id(), t.fromAccountId(), t.toAccountId(), t.amount().cents(),
+                t.amount().toDecimalString(), t.description(), t.entryId(), t.createdAt());
+        }
+    }
+
+    private final LedgerService ledger;
+
+    TransferController(LedgerService ledger) {
+        this.ledger = ledger;
+    }
+
+    /** Pedido repetido com a mesma chave devolve 200 com a transferência original e Idempotent-Replayed: true. */
+    @PostMapping
+    ResponseEntity<TransferResponse> transfer(@RequestHeader("Idempotency-Key") String idempotencyKey,
+                                              @Valid @RequestBody TransferRequest request) {
+        TransferResult result = ledger.transfer(idempotencyKey, request.fromAccountId(), request.toAccountId(),
+            Money.ofCents(request.amountCents()), request.description());
+        Transfer transfer = result.transfer();
+        return ResponseEntity.status(result.replayed() ? HttpStatus.OK : HttpStatus.CREATED)
+            .location(URI.create("/v1/transfers/" + transfer.id()))
+            .header("Idempotent-Replayed", Boolean.toString(result.replayed()))
+            .body(TransferResponse.of(transfer));
+    }
+
+    @GetMapping("/{id}")
+    TransferResponse get(@PathVariable UUID id) {
+        return TransferResponse.of(ledger.findTransfer(id));
+    }
+}
