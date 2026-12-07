@@ -32,7 +32,8 @@ import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.testcontainers.kafka.KafkaContainer;
 
-@SpringBootTest(properties = {"ledger.outbox.relay.enabled=true", "ledger.outbox.poll-interval-ms=100"})
+@SpringBootTest(properties = {"ledger.outbox.relay.enabled=true", "ledger.outbox.poll-interval-ms=100",
+    "ledger.outbox.max-attempts=3", "ledger.outbox.cleanup-interval-ms=300"})
 @Import({PostgresContainerConfig.class, OutboxKafkaIT.KafkaConfig.class})
 class OutboxKafkaIT {
 
@@ -97,10 +98,11 @@ class OutboxKafkaIT {
             consumer.subscribe(List.of("ledger.transfers"));
             long until = System.nanoTime() + Duration.ofSeconds(45).toNanos();
             while (received.size() < 4 && System.nanoTime() < until) {
-                consumer.poll(Duration.ofMillis(500)).forEach(received::add);
+                // Só as mensagens deste teste: outros testes da classe publicam no mesmo tópico.
+                consumer.poll(Duration.ofMillis(500)).forEach(r -> { if (ana.toString().equals(r.key())) received.add(r); });
             }
             // espera mais um pouco para garantir que não chega nada além do esperado
-            consumer.poll(Duration.ofSeconds(2)).forEach(received::add);
+            consumer.poll(Duration.ofSeconds(2)).forEach(r -> { if (ana.toString().equals(r.key())) received.add(r); });
         }
 
         assertThat(received).hasSize(4);
@@ -117,8 +119,76 @@ class OutboxKafkaIT {
         long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
         long pending;
         do {
-            pending = jdbc.sql("SELECT count(*) FROM outbox_events WHERE published_at IS NULL").query(Long.class).single();
+            pending = jdbc.sql("SELECT count(*) FROM outbox_events WHERE published_at IS NULL AND failed_at IS NULL AND event_type = 'TransferCompleted'")
+                .query(Long.class).single();
         } while (pending > 0 && System.nanoTime() < deadline);
         assertThat(pending).as("eventos ainda pendentes no outbox").isZero();
+    }
+
+    @Test
+    void poisonEventIsMarkedFailedAfterMaxAttemptsAndDoesNotBlockTheQueue() {
+        // Evento maior que o limite do produtor (1 MB): o Kafka recusa sempre, de forma definitiva.
+        UUID poisonId = UUID.randomUUID();
+        jdbc.sql("""
+                INSERT INTO outbox_events (event_id, event_type, aggregate_id, partition_key, payload, created_at)
+                VALUES (:id, 'Poison', :id, 'veneno', jsonb_build_object('blob', repeat('x', 1200000)), now())
+                """)
+            .param("id", poisonId)
+            .update();
+
+        UUID ana = ledger.openCustomerAccount(caller, "Ana", "52998224725").id();
+        UUID bia = ledger.openCustomerAccount(caller, "Bia", "11222333000181").id();
+        ledger.post(caller, "Depósito", List.of(Posting.debit(SETTLEMENT, Money.ofCents(500)), Posting.credit(ana, Money.ofCents(500))));
+        String transferId = ledger.transfer(caller, "depois-do-veneno-" + UUID.randomUUID(), ana, bia, Money.ofCents(100), "Pix")
+            .transfer().id().toString();
+
+        boolean delivered = false;
+        try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(Map.of(
+                ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, kafka.getBootstrapServers(),
+                ConsumerConfig.GROUP_ID_CONFIG, "it-" + UUID.randomUUID(),
+                ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest",
+                ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class,
+                ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class))) {
+            consumer.subscribe(List.of("ledger.transfers"));
+            long until = System.nanoTime() + Duration.ofSeconds(45).toNanos();
+            while (!delivered && System.nanoTime() < until) {
+                for (ConsumerRecord<String, String> record : consumer.poll(Duration.ofMillis(500))) {
+                    delivered |= record.value().contains(transferId);
+                }
+            }
+        }
+        assertThat(delivered).as("a transferência depois do evento venenoso foi publicada").isTrue();
+
+        long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+        Map<String, Object> poison;
+        do {
+            poison = jdbc.sql("SELECT attempts, failed_at IS NOT NULL AS failed, published_at IS NULL AS unpublished, last_error FROM outbox_events WHERE event_id = :id")
+                .param("id", poisonId).query().singleRow();
+        } while (!Boolean.TRUE.equals(poison.get("failed")) && System.nanoTime() < deadline);
+        assertThat(poison.get("failed")).isEqualTo(true);
+        assertThat(poison.get("attempts")).isEqualTo(3);
+        assertThat(poison.get("unpublished")).isEqualTo(true);
+        assertThat((String) poison.get("last_error")).contains("RecordTooLarge");
+    }
+
+    @Test
+    void publishedEventsOlderThanRetentionArePurged() {
+        UUID old = UUID.randomUUID();
+        UUID recent = UUID.randomUUID();
+        for (Object[] row : new Object[][] {{old, 8}, {recent, 6}}) {
+            jdbc.sql("""
+                    INSERT INTO outbox_events (event_id, event_type, aggregate_id, partition_key, payload, created_at, published_at)
+                    VALUES (:id, 'Antigo', :id, 'k', '{}'::jsonb, now() - make_interval(days => :days), now() - make_interval(days => :days))
+                    """)
+                .param("id", row[0]).param("days", row[1]).update();
+        }
+        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        long remaining;
+        do {
+            remaining = jdbc.sql("SELECT count(*) FROM outbox_events WHERE event_id = :id").param("id", old).query(Long.class).single();
+        } while (remaining > 0 && System.nanoTime() < deadline);
+        assertThat(remaining).as("publicado há 8 dias apagado").isZero();
+        assertThat(jdbc.sql("SELECT count(*) FROM outbox_events WHERE event_id = :id").param("id", recent).query(Long.class).single())
+            .as("publicado há 6 dias mantido").isEqualTo(1L);
     }
 }

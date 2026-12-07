@@ -138,6 +138,10 @@ Um relay agendado publica os pendentes no tópico `ledger.transfers`:
 - chave da mensagem = conta de origem, então os eventos de uma conta chegam em ordem na mesma partição;
 - produtor idempotente com `acks=all`; `published_at` só é gravado depois do ack do broker;
 - headers `event-id` e `event-type`. A entrega é **at-least-once**: se o processo cair entre o ack e o `COMMIT`, o evento sai de novo, e o consumidor deduplica pelo `event-id`.
+- o lote inteiro é disparado de uma vez e os acks são esperados depois (um ack lento não serializa os demais);
+- **broker fora** (timeout, erro retentável): o evento continua pendente sem gastar tentativas e sai quando o Kafka volta — a transação de negócio nunca espera o Kafka;
+- **evento venenoso** (recusa definitiva, ex.: maior que o limite do broker): cada falha conta uma tentativa; depois de `ledger.outbox.max-attempts` (padrão 10) ele recebe `failed_at`, sai da fila com o motivo em `last_error` e não trava os próximos;
+- publicados há mais de `ledger.outbox.retention-days` (padrão 7) são apagados em lotes de 1.000 a cada hora.
 
 ```json
 {"eventId":"…","type":"TransferCompleted","transferId":"…","entryId":"…","fromAccountId":"…","toAccountId":"…","amountCents":2500,"occurredAt":"2026-12-06T20:15:00.123456Z"}
@@ -203,7 +207,7 @@ As portas ficam presas a `127.0.0.1` e podem ser trocadas no `.env`.
 - `StatementReconciliationIT`: 25 lançamentos em páginas de 10 → 10/10/5 sem repetição nem buraco e saldo após cada linha correto; cursor inválido → 400; lançamento forjado sem partidas → conciliação 409 e health `ledger` DOWN.
 - `MaterializedBalanceIT`: 1.000 lançamentos aleatórios (2 e 3 partidas, com recusas por saldo) → saldo materializado = soma das partidas em todas as contas e `version` = nº de partidas; `UPDATE`/`DELETE` direto em `account_balances` recusado; divergência forçada → conciliação acusa e health DOWN; conta de outro cliente travada por outra transação → 404 imediato, sem esperar a trava.
 - `DailyBalanceSnapshotIT`: fechamento pelo dia local de SP (23:30 entra no dia, 00:10 fica para o seguinte), rodar 2x não duplica, conta parada não ganha snapshot novo, e o extrato paginado bate linha a linha com o saldo recalculado do zero, inclusive na partida exata do snapshot.
-- `OutboxKafkaIT`: Kafka real via Testcontainers; 4 transferências confirmadas → exatamente 4 mensagens com `event-id` distintos, nenhuma para o replay nem para a recusada, outbox zerado.
+- `OutboxKafkaIT`: Kafka real via Testcontainers; 4 transferências confirmadas → exatamente 4 mensagens com `event-id` distintos, nenhuma para o replay nem para a recusada, outbox zerado. Evento de 1,2 MB vira venenoso em 3 tentativas sem impedir a transferência seguinte de sair; publicados há 8 dias são apagados e os de 6 dias ficam.
 - `TransferConcurrencyIT`: 50 saques simultâneos de R$ 1,00 numa conta com R$ 10,00 → exatamente 10 passam e o saldo termina em zero; 40 transferências cruzadas A↔B sem deadlock; 20 pedidos simultâneos com a mesma chave → uma transferência só.
 
 O CI roda os testes, valida os scripts (ShellCheck e PSScriptAnalyzer) e executa `./dev.sh` de verdade, como no PC: abre contas, deposita, transfere (e repete a mesma chave) por HTTP e lê o evento publicado no Kafka.
