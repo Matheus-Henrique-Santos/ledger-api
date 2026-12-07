@@ -51,6 +51,9 @@ info:
 
 ledger:
   time-zone: America/Sao_Paulo
+  snapshots:
+    # Fecha o saldo do dia anterior (snapshot usado pelo extrato) às 00:05 no fuso acima.
+    cron: "0 5 0 * * *"
   dev-seed:
     # Só desenvolvimento: cria o cliente de API "Matheus" (admin) com a chave abaixo. Nunca ligar em produção.
     enabled: ${DEV_SEED:false}

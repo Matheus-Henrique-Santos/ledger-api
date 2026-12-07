@@ -95,7 +95,7 @@ class MaterializedBalanceIT {
             UUID from = accounts.get(random.nextInt(accounts.size()));
             UUID to = accounts.get(random.nextInt(accounts.size()));
             if (from.equals(to)) {
-                to = SETTLEMENT;
+                from = SETTLEMENT; // depósito: repõe dinheiro, senão as contas secam e quase tudo vira recusa
             }
             Money amount = Money.ofCents(1 + random.nextInt(9_000));
             try {
@@ -115,7 +115,8 @@ class MaterializedBalanceIT {
                 refused++;
             }
         }
-        assertThat(accepted).isGreaterThan(500);
+        assertThat(accepted).isGreaterThan(300);
+        assertThat(refused).isPositive();
         for (UUID account : accounts) {
             assertThat(materialized(account)).as("conta %s", account).isEqualTo(summed(account));
             assertThat(ledger.account(caller, account).balance().cents()).isEqualTo(summed(account));

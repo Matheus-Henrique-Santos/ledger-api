@@ -12,6 +12,8 @@ import com.matheushenrique.ledger.domain.Transfer;
 import com.matheushenrique.ledger.domain.TransferLimits;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
@@ -43,11 +45,12 @@ public class LedgerService {
     private final TransferEvents events;
     private final StatementRepository statements;
     private final ReconciliationRepository reconciliation;
+    private final BalanceSnapshotRepository snapshots;
     private final Clock clock;
 
     public LedgerService(AccountRepository accounts, EntryRepository entries, TransferRepository transfers,
                          LimitRepository limits, LimitSettings limitSettings, TransferEvents events, StatementRepository statements,
-                         ReconciliationRepository reconciliation, Clock clock) {
+                         ReconciliationRepository reconciliation, BalanceSnapshotRepository snapshots, Clock clock) {
         this.accounts = accounts;
         this.entries = entries;
         this.transfers = transfers;
@@ -56,6 +59,7 @@ public class LedgerService {
         this.events = events;
         this.statements = statements;
         this.reconciliation = reconciliation;
+        this.snapshots = snapshots;
         this.clock = clock;
     }
 
@@ -184,6 +188,18 @@ public class LedgerService {
     @Transactional(readOnly = true)
     public ReconciliationRepository.Report reconcile() {
         return reconciliation.run();
+    }
+
+    /** Resultado do fechamento: o dia local fechado e quantas contas ganharam snapshot. */
+    public record SnapshotResult(LocalDate day, int accounts) {}
+
+    /** Fecha o dia anterior (no fuso da instituição). Idempotente: rodar de novo no mesmo dia não grava nada. */
+    @Transactional
+    public SnapshotResult snapshotDailyBalances() {
+        ZoneId zone = limitSettings.zone();
+        LocalDate today = LocalDate.ofInstant(clock.instant(), zone);
+        LocalDate day = today.minusDays(1);
+        return new SnapshotResult(day, snapshots.closeDay(day, today.atStartOfDay(zone).toInstant()));
     }
 
     private Account lock(UUID accountId) {
