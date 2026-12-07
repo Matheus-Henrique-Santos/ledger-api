@@ -10,17 +10,22 @@ import com.matheushenrique.ledger.domain.Money;
 import com.matheushenrique.ledger.domain.Posting;
 import com.matheushenrique.ledger.domain.Transfer;
 import com.matheushenrique.ledger.domain.TransferLimits;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -83,9 +88,54 @@ public class LedgerService {
      */
     @Transactional
     public JournalEntry post(Caller caller, String description, List<Posting> postings) {
+        return post(caller, null, description, postings).entry();
+    }
+
+    /** Resultado de um lançamento; replayed indica repetição com a mesma Idempotency-Key e o mesmo corpo. */
+    public record EntryResult(JournalEntry entry, boolean replayed) {}
+
+    /**
+     * Lançamento com Idempotency-Key opcional (por cliente). A chave é reservada antes de travar as contas:
+     * repetição com o mesmo corpo devolve o lançamento original; com corpo diferente, 422. Se uma regra for
+     * violada, a reserva volta junto com a transação e o cliente pode tentar de novo.
+     */
+    @Transactional
+    public EntryResult post(Caller caller, String idempotencyKey, String description, List<Posting> postings) {
         JournalEntry entry = JournalEntry.post(UUID.randomUUID(), description, postings, now());
+        if (idempotencyKey != null) {
+            if (!IDEMPOTENCY_KEY.matcher(idempotencyKey).matches()) {
+                throw new LedgerRuleViolation(Code.INVALID_IDEMPOTENCY_KEY,
+                    "Idempotency-Key deve ter de 8 a 64 caracteres (letras, números, . _ : -)");
+            }
+            String fingerprint = fingerprint(description, postings);
+            if (!entries.tryReserveKey(caller.clientId(), idempotencyKey, fingerprint, entry.id(), entry.createdAt())) {
+                EntryRepository.StoredRequest stored = entries.findRequest(caller.clientId(), idempotencyKey)
+                    .orElseThrow(() -> new IllegalStateException("chave " + idempotencyKey + " em conflito mas não encontrada"));
+                if (!stored.requestHash().equals(fingerprint)) {
+                    throw new LedgerRuleViolation(Code.IDEMPOTENCY_KEY_REUSED,
+                        "Idempotency-Key já usada em outro lançamento com dados diferentes");
+                }
+                return new EntryResult(entries.findById(stored.entryId()).orElseThrow(), true);
+            }
+        }
         apply(caller, entry);
-        return entry;
+        return new EntryResult(entry, false);
+    }
+
+    private static final Pattern IDEMPOTENCY_KEY = Pattern.compile("[A-Za-z0-9._:-]{8,64}");
+
+    /** Hash do pedido na ordem em que as partidas vieram (mesma ordem = mesmo pedido). */
+    private static String fingerprint(String description, List<Posting> postings) {
+        StringBuilder canonical = new StringBuilder(description);
+        for (Posting p : postings) {
+            canonical.append('|').append(p.accountId()).append(':').append(p.direction()).append(':').append(p.amount().cents());
+        }
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(canonical.toString().getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(hash);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 indisponível", e);
+        }
     }
 
     /** Lançamento visível ao cliente se movimenta ao menos uma conta dele. */
@@ -108,6 +158,9 @@ public class LedgerService {
         JournalEntry original = entry(caller, entryId);
         JournalEntry reversal = original.reversal(UUID.randomUUID(), now());
         apply(caller, reversal);
+        // Estorno de transferência devolve o uso do limite (a consulta ignora transferências estornadas)
+        // e vira evento no outbox, na mesma transação.
+        events.entryReversed(reversal);
         return reversal;
     }
 

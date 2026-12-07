@@ -59,6 +59,30 @@ class JdbcEntryRepository implements EntryRepository {
         return find("reversal_of = :id", entryId);
     }
 
+    @Override
+    public boolean tryReserveKey(UUID clientId, String idempotencyKey, String requestHash, UUID entryId, Instant at) {
+        return jdbc.sql("""
+                INSERT INTO entry_requests (client_id, idempotency_key, request_hash, entry_id, created_at)
+                VALUES (:clientId, :key, :hash, :entryId, :at)
+                ON CONFLICT (client_id, idempotency_key) DO NOTHING
+                """)
+            .param("clientId", clientId)
+            .param("key", idempotencyKey)
+            .param("hash", requestHash)
+            .param("entryId", entryId)
+            .param("at", Timestamp.from(at))
+            .update() == 1;
+    }
+
+    @Override
+    public Optional<StoredRequest> findRequest(UUID clientId, String idempotencyKey) {
+        return jdbc.sql("SELECT request_hash, entry_id FROM entry_requests WHERE client_id = :clientId AND idempotency_key = :key")
+            .param("clientId", clientId)
+            .param("key", idempotencyKey)
+            .query((rs, n) -> new StoredRequest(rs.getString(1), rs.getObject(2, UUID.class)))
+            .optional();
+    }
+
     private Optional<JournalEntry> find(String condition, UUID id) {
         return jdbc.sql("SELECT id, description, reversal_of, created_at FROM journal_entries WHERE " + condition)
             .param("id", id)

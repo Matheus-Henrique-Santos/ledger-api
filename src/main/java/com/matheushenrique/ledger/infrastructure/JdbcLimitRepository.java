@@ -48,6 +48,7 @@ class JdbcLimitRepository implements LimitRepository {
                 SELECT COALESCE(SUM(amount_cents), 0) FROM transfers
                 WHERE from_account_id = :id AND created_at >= :since
                   AND (CAST(:except AS uuid) IS NULL OR id <> CAST(:except AS uuid))
+                  AND NOT EXISTS (SELECT 1 FROM journal_entries r WHERE r.reversal_of = transfers.entry_id)
                 """)
             .param("id", accountId)
             .param("since", Timestamp.from(since))

@@ -5,6 +5,7 @@ import com.matheushenrique.ledger.application.LedgerService;
 import com.matheushenrique.ledger.domain.JournalEntry;
 import com.matheushenrique.ledger.domain.Money;
 import com.matheushenrique.ledger.domain.Posting;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.NotBlank;
@@ -22,6 +23,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
@@ -53,13 +55,24 @@ class EntryController {
         this.ledger = ledger;
     }
 
+    /** Idempotency-Key opcional: repetição com o mesmo corpo devolve 200 com o lançamento original e Idempotent-Replayed: true. */
     @ResponseStatus(HttpStatus.CREATED)
     @PostMapping
-    ResponseEntity<EntryResponse> post(@AuthenticationPrincipal Caller caller, @Valid @RequestBody PostEntryRequest request) {
+    @ApiResponse(responseCode = "201", description = "Lançamento criado")
+    @ApiResponse(responseCode = "200", description = "Repetição com a mesma Idempotency-Key e o mesmo corpo: devolve o "
+        + "lançamento original com o header Idempotent-Replayed: true")
+    ResponseEntity<EntryResponse> post(@AuthenticationPrincipal Caller caller,
+                                       @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+                                       @Valid @RequestBody PostEntryRequest request) {
         List<Posting> postings = request.postings().stream()
             .map(p -> new Posting(p.accountId(), p.direction(), Money.ofCents(p.amountCents())))
             .toList();
-        return created(ledger.post(caller, request.description(), postings));
+        LedgerService.EntryResult result = ledger.post(caller, idempotencyKey, request.description(), postings);
+        JournalEntry entry = result.entry();
+        return ResponseEntity.status(result.replayed() ? HttpStatus.OK : HttpStatus.CREATED)
+            .location(URI.create("/v1/entries/" + entry.id()))
+            .header("Idempotent-Replayed", Boolean.toString(result.replayed()))
+            .body(EntryResponse.of(entry));
     }
 
     @GetMapping("/{id}")

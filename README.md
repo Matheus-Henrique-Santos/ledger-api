@@ -16,7 +16,7 @@ Sistemas de conta digital erram sempre nos mesmos lugares: dinheiro em `double`,
 | Razão | Partida dobrada: todo lançamento tem débitos = créditos. Lançamentos nunca sofrem `UPDATE`; estorno é um lançamento inverso. |
 | Saldo | Soma dos lançamentos + snapshot diário para não varrer o histórico inteiro. |
 | Concorrência | `SELECT … FOR UPDATE` nas contas envolvidas, sempre em ordem de id (sem deadlock entre A→B e B→A). |
-| Idempotência | `Idempotency-Key` obrigatória em transferências: a mesma chave devolve a mesma transferência. |
+| Idempotência | `Idempotency-Key` obrigatória em transferências e opcional em lançamentos: a mesma chave devolve o mesmo resultado (200 + `Idempotent-Replayed: true`); com corpo diferente, 422. |
 | Eventos | Outbox na mesma transação do lançamento → Kafka. Evento existe se, e só se, a transferência foi confirmada. |
 | Arquitetura | `api → application → domain`, com `infrastructure` como adaptador. O domínio não conhece Spring nem banco (regra verificada por ArchUnit no build). |
 | Erros | RFC 9457 (`application/problem+json`). |
@@ -56,9 +56,9 @@ Toda rota `/v1/**` exige uma chave de API: `Authorization: Bearer lg_…`. Cada 
 | `POST` | `/v1/accounts/{id}/block` · `/unblock` | Bloqueia/desbloqueia a conta (bloqueada não movimenta) |
 | `GET` | `/v1/accounts/{id}/statement?limit=&cursor=` | Extrato do mais recente ao mais antigo, com saldo após cada linha; `nextCursor` opaco para a próxima página |
 | `GET` | `/v1/reconciliation` | Confere o razão inteiro (200 consistente, 409 se algo diverge) |
-| `POST` | `/v1/entries` | Lançamento manual em partida dobrada (2+ partidas que fecham em zero) — admin |
+| `POST` | `/v1/entries` | Lançamento manual em partida dobrada (2+ partidas que fecham em zero) — admin; aceita `Idempotency-Key` |
 | `GET` | `/v1/entries/{id}` | Consulta um lançamento |
-| `POST` | `/v1/entries/{id}/reversal` | Estorna um lançamento (uma vez só) — admin |
+| `POST` | `/v1/entries/{id}/reversal` | Estorna um lançamento (uma vez só) — admin; estorno de transferência devolve o uso do limite do dia |
 
 A conta `00000000-0000-0000-0000-000000000001` é a **Liquidação** (conta de sistema): é a contrapartida de depósitos e pode ficar negativa.
 
@@ -145,6 +145,12 @@ Um relay agendado publica os pendentes no tópico `ledger.transfers`:
 
 ```json
 {"eventId":"…","type":"TransferCompleted","transferId":"…","entryId":"…","fromAccountId":"…","toAccountId":"…","amountCents":2500,"occurredAt":"2026-12-06T20:15:00.123456Z"}
+```
+
+Estornos geram `EntryReversed` na mesma transação. Se o lançamento estornado era de uma transferência, o evento traz o `transferId` e usa a mesma chave de partição (conta de origem) do `TransferCompleted`, então no tópico o estorno nunca chega antes da transferência:
+
+```json
+{"eventId":"…","type":"EntryReversed","entryId":"…","reversalOf":"…","transferId":"…","occurredAt":"…"}
 ```
 
 Para ver os eventos localmente:
