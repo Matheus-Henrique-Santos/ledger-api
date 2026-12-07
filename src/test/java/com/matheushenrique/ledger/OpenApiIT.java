@@ -2,10 +2,13 @@ package com.matheushenrique.ledger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.jayway.jsonpath.JsonPath;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -37,6 +40,17 @@ class OpenApiIT {
             .contains("\"scheme\":\"bearer\"")
             .contains("\"201\"", "\"application/problem+json\"", "#/components/schemas/Problem", "Idempotency-Key")
             .doesNotContain("lg_dev_matheus");
+    }
+
+    @Test
+    void transferDocumentsCreatedAndIdempotentReplay() throws Exception {
+        String body = get("/v3/api-docs").body();
+        Map<String, Object> responses = JsonPath.read(body, "$.paths['/v1/transfers'].post.responses");
+        assertThat(responses).containsKeys("201", "200");
+        List<String> headers = JsonPath.read(body, "$.paths['/v1/transfers'].post.parameters[*].name");
+        assertThat(headers).contains("Idempotency-Key");
+        Map<String, Object> created = JsonPath.read(body, "$.paths['/v1/accounts'].post.responses");
+        assertThat(created).containsKey("201").doesNotContainKey("200");
     }
 
     @Test

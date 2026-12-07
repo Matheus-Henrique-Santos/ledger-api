@@ -65,24 +65,40 @@ A conta `00000000-0000-0000-0000-000000000001` é a **Liquidação** (conta de s
 ```bash
 AUTH='Authorization: Bearer lg_dev_matheus_123'
 
-# abrir duas contas
-curl -s localhost:8060/v1/accounts -H "$AUTH" -H 'Content-Type: application/json' \
-  -d '{"holderName":"Ana","document":"529.982.247-25"}'
-curl -s localhost:8060/v1/accounts -H "$AUTH" -H 'Content-Type: application/json' \
-  -d '{"holderName":"Bia Comércio","document":"11.222.333/0001-81"}'
+# abrir duas contas e guardar os ids (precisa do jq: sudo apt install jq)
+ANA=$(curl -s localhost:8060/v1/accounts -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"holderName":"Ana","document":"529.982.247-25"}' | jq -r .id)
+BIA=$(curl -s localhost:8060/v1/accounts -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"holderName":"Bia Comércio","document":"11.222.333/0001-81"}' | jq -r .id)
 
 # depositar R$ 100,00 na Ana (débito na Liquidação, crédito na Ana; exige escopo admin)
 curl -s localhost:8060/v1/entries -H "$AUTH" -H 'Content-Type: application/json' -d '{
   "description":"Depósito",
   "postings":[
     {"accountId":"00000000-0000-0000-0000-000000000001","direction":"DEBIT","amountCents":10000},
-    {"accountId":"<ID_ANA>","direction":"CREDIT","amountCents":10000}]}'
+    {"accountId":"'"$ANA"'","direction":"CREDIT","amountCents":10000}]}'
 
 # transferir R$ 25,00; repetir o mesmo comando devolve a mesma transferência (200 + Idempotent-Replayed: true)
 curl -si localhost:8060/v1/transfers -H "$AUTH" -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: pix-2026-12-06-0001' \
-  -d '{"fromAccountId":"<ID_ANA>","toAccountId":"<ID_BIA>","amountCents":2500,"description":"Aluguel"}'
+  -d '{"fromAccountId":"'"$ANA"'","toAccountId":"'"$BIA"'","amountCents":2500,"description":"Aluguel"}'
 ```
+
+No PowerShell, o mesmo fluxo com `Invoke-RestMethod` (sem jq):
+
+```powershell
+$H = @{ Authorization = 'Bearer lg_dev_matheus_123' }
+$ana = Invoke-RestMethod -Method Post http://localhost:8060/v1/accounts -Headers $H -ContentType 'application/json' -Body '{"holderName":"Ana","document":"529.982.247-25"}'
+$bia = Invoke-RestMethod -Method Post http://localhost:8060/v1/accounts -Headers $H -ContentType 'application/json' -Body '{"holderName":"Bia Comercio","document":"11.222.333/0001-81"}'
+$deposito = @{ description = 'Deposito'; postings = @(
+  @{ accountId = '00000000-0000-0000-0000-000000000001'; direction = 'DEBIT'; amountCents = 10000 },
+  @{ accountId = $ana.id; direction = 'CREDIT'; amountCents = 10000 }) } | ConvertTo-Json -Depth 4
+Invoke-RestMethod -Method Post http://localhost:8060/v1/entries -Headers $H -ContentType 'application/json' -Body $deposito
+$pix = @{ fromAccountId = $ana.id; toAccountId = $bia.id; amountCents = 2500; description = 'Aluguel' } | ConvertTo-Json
+Invoke-RestMethod -Method Post http://localhost:8060/v1/transfers -Headers ($H + @{ 'Idempotency-Key' = 'pix-2026-12-06-0001' }) -ContentType 'application/json' -Body $pix
+```
+
+**Formatos.** Valores entram e saem em centavos inteiros (`amountCents`, `balanceCents`…, `long`); onde há também um campo de exibição (`amount`), ele é uma string decimal com ponto e duas casas (`"25.00"`), nunca `number` de ponto flutuante. Datas são ISO-8601 em UTC com `Z` (`2026-12-06T20:15:00.123456Z`); limites diário/noturno e o dia do extrato são contados no fuso `America/Sao_Paulo`.
 
 Erros seguem a RFC 9457 (`application/problem+json`) com um `code` estável, também nos erros de protocolo:
 
