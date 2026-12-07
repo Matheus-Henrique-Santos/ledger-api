@@ -8,6 +8,7 @@ import com.matheushenrique.ledger.domain.Account;
 import com.matheushenrique.ledger.domain.Money;
 import com.matheushenrique.ledger.domain.TransferLimits;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
@@ -43,7 +44,7 @@ class AccountController {
         }
     }
 
-    record LimitsRequest(@Positive long dailyCents, @Positive long nightlyCents) {}
+    record LimitsRequest(@Positive @Max(Money.MAX_CENTS) long dailyCents, @Positive @Max(Money.MAX_CENTS) long nightlyCents) {}
 
     /** usedTonightCents e nightAvailableCents são null fora do horário noturno. */
     record LimitsResponse(long dailyCents, long nightlyCents, boolean custom, long usedTodayCents,

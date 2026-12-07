@@ -8,6 +8,7 @@ import com.matheushenrique.ledger.domain.Transfer;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
@@ -31,7 +32,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/v1/transfers")
 class TransferController {
 
-    record TransferRequest(@NotNull UUID fromAccountId, @NotNull UUID toAccountId, @Positive long amountCents,
+    record TransferRequest(@NotNull UUID fromAccountId, @NotNull UUID toAccountId, @Positive @Max(Money.MAX_CENTS) long amountCents,
                            @NotBlank @Size(max = 140) String description) {}
 
     record TransferResponse(UUID id, UUID fromAccountId, UUID toAccountId, long amountCents, String amount,

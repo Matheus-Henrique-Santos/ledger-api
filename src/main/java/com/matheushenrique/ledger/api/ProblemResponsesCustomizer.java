@@ -20,13 +20,13 @@ class ProblemResponsesCustomizer implements OpenApiCustomizer {
 
     private static final Map<String, String> ERRORS = Map.of(
         "400", "Pedido inválido: validation_failed, malformed_body, missing_header, invalid_parameter, "
-            + "invalid_idempotency_key, invalid_cursor",
+            + "invalid_idempotency_key, invalid_cursor, invalid_limit",
         "401", "unauthorized: sem chave de API ou chave inválida/inativa",
         "403", "scope_required: operação de backoffice sem escopo admin",
         "404", "account_not_found, entry_not_found, transfer_not_found (inclui recurso de outro cliente)",
         "409", "already_reversed ou conflict (corrida que bateu numa constraint do banco)",
         "422", "Regra de negócio: insufficient_funds, limit_exceeded, invalid_limits, unbalanced_entry, invalid_posting, "
-            + "invalid_document, account_blocked, idempotency_key_reused");
+            + "invalid_document, account_blocked, idempotency_key_reused, amount_too_large");
 
     @Override
     public void customise(OpenAPI openApi) {

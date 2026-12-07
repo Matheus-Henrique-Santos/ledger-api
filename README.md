@@ -90,10 +90,10 @@ Erros seguem a RFC 9457 (`application/problem+json`) com um `code` estável, tam
 |---|---|
 | 401 | `unauthorized` (sem chave ou chave inválida/inativa) |
 | 403 | `scope_required` (operação de backoffice sem escopo admin) |
-| 400 | `validation_failed` (com `errors[]` por campo), `malformed_body`, `missing_header`, `invalid_parameter`, `invalid_idempotency_key` (8 a 64 caracteres: letras, números, `. _ : -`), `invalid_cursor` |
+| 400 | `validation_failed` (com `errors[]` por campo), `malformed_body`, `missing_header`, `invalid_parameter`, `invalid_idempotency_key` (8 a 64 caracteres: letras, números, `. _ : -`), `invalid_cursor`, `invalid_limit` (`limit` do extrato fora de 1–100); valores acima de R$ 1 trilhão por lançamento caem em `validation_failed` |
 | 404 | `account_not_found`, `entry_not_found`, `transfer_not_found` |
 | 409 | `already_reversed`, `conflict` (corrida que bateu numa constraint do banco; consulte e tente de novo) |
-| 422 | `insufficient_funds`, `limit_exceeded`, `invalid_limits`, `unbalanced_entry`, `invalid_posting`, `invalid_document`, `account_blocked`, `idempotency_key_reused` |
+| 422 | `insufficient_funds`, `limit_exceeded`, `invalid_limits`, `unbalanced_entry`, `invalid_posting`, `invalid_document`, `account_blocked`, `idempotency_key_reused`, `amount_too_large` (soma de centavos que estouraria o limite) |
 
 ### Limites e Pix noturno
 

@@ -46,7 +46,7 @@ class StatementController {
                                 @RequestParam(defaultValue = "20") int limit,
                                 @RequestParam(required = false) String cursor) {
         if (limit < 1 || limit > 100) {
-            throw new LedgerRuleViolation(Code.INVALID_CURSOR, "limit deve estar entre 1 e 100");
+            throw new LedgerRuleViolation(Code.INVALID_LIMIT, "limit deve estar entre 1 e 100");
         }
         StatementPage page = ledger.statement(caller, id, decode(cursor), limit);
         List<LineResponse> lines = page.lines().stream()

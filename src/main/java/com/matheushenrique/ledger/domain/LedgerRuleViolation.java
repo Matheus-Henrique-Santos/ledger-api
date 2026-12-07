@@ -18,6 +18,8 @@ public final class LedgerRuleViolation extends RuntimeException {
         LIMIT_EXCEEDED,
         INVALID_LIMITS,
         INVALID_CURSOR,
+        INVALID_LIMIT,
+        AMOUNT_TOO_LARGE,
         SCOPE_REQUIRED
     }
 

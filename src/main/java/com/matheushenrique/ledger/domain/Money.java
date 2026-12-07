@@ -10,6 +10,10 @@ import java.util.Objects;
  */
 public record Money(long cents) implements Comparable<Money> {
 
+    /** Maior valor aceito pela API num único lançamento ou limite: R$ 1 trilhão, longe do teto de long. */
+    public static final long MAX_CENTS = 100_000_000_000_000L;
+
+
     public static final Money ZERO = new Money(0);
 
     public static Money ofCents(long cents) {

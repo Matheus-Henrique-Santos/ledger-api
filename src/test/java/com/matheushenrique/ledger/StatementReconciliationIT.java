@@ -62,6 +62,15 @@ class StatementReconciliationIT {
         bearer = "Bearer " + issued.apiKey();
     }
 
+    private HttpResponse<String> post(String path, String json) throws Exception {
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            return client.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+                .header("Authorization", bearer).header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(json)).build(),
+                HttpResponse.BodyHandlers.ofString());
+        }
+    }
+
     private HttpResponse<String> get(String path) throws Exception {
         try (HttpClient client = HttpClient.newHttpClient()) {
             return client.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
@@ -107,7 +116,16 @@ class StatementReconciliationIT {
             assertThat(balances.get(i)).isEqualTo(2_500 - 100L * i);
         }
         assertThat(get("/v1/accounts/" + ana + "/statement?cursor=abc").statusCode()).isEqualTo(400);
-        assertThat(get("/v1/accounts/" + ana + "/statement?limit=0").statusCode()).isEqualTo(400);
+        HttpResponse<String> badLimit = get("/v1/accounts/" + ana + "/statement?limit=0");
+        assertThat(badLimit.statusCode()).isEqualTo(400);
+        assertThat(badLimit.body()).contains("\"code\":\"invalid_limit\"");
+        assertThat(get("/v1/accounts/" + ana + "/statement?cursor=abc").body()).contains("\"code\":\"invalid_cursor\"");
+        // Acima de R$ 1 trilhão num lançamento: recusado na validação, nunca chega a estourar o long.
+        HttpResponse<String> huge = post("/v1/entries", """
+            {"description":"Enorme","postings":[
+              {"accountId":"%s","direction":"DEBIT","amountCents":100000000000001},
+              {"accountId":"%s","direction":"CREDIT","amountCents":100000000000001}]}""".formatted(SETTLEMENT, ana));
+        assertThat(huge.statusCode()).isEqualTo(400);
         assertThat(get("/v1/accounts/" + UUID.randomUUID() + "/statement").statusCode()).isEqualTo(404);
     }
 

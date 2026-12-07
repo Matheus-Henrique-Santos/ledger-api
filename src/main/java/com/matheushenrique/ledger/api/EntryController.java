@@ -6,6 +6,7 @@ import com.matheushenrique.ledger.domain.JournalEntry;
 import com.matheushenrique.ledger.domain.Money;
 import com.matheushenrique.ledger.domain.Posting;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
@@ -29,7 +30,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/v1/entries")
 class EntryController {
 
-    record PostingRequest(@NotNull UUID accountId, @NotNull Posting.Direction direction, @Positive long amountCents) {}
+    record PostingRequest(@NotNull UUID accountId, @NotNull Posting.Direction direction, @Positive @Max(Money.MAX_CENTS) long amountCents) {}
 
     record PostEntryRequest(@NotBlank @Size(max = 200) String description,
                             @NotNull @Size(min = 2, max = JournalEntry.MAX_POSTINGS) List<@Valid @NotNull PostingRequest> postings) {}

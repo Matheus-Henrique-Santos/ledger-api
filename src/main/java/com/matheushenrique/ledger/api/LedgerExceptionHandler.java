@@ -71,15 +71,22 @@ class LedgerExceptionHandler extends ResponseEntityExceptionHandler {
         HttpStatus status = switch (violation.code()) {
             case ACCOUNT_NOT_FOUND, ENTRY_NOT_FOUND, TRANSFER_NOT_FOUND -> HttpStatus.NOT_FOUND;
             case ALREADY_REVERSED -> HttpStatus.CONFLICT;
-            case INVALID_IDEMPOTENCY_KEY, INVALID_CURSOR -> HttpStatus.BAD_REQUEST;
+            case INVALID_IDEMPOTENCY_KEY, INVALID_CURSOR, INVALID_LIMIT -> HttpStatus.BAD_REQUEST;
             case SCOPE_REQUIRED -> HttpStatus.FORBIDDEN;
             case INVALID_DOCUMENT, INVALID_POSTING, UNBALANCED_ENTRY, INSUFFICIENT_FUNDS, ACCOUNT_BLOCKED,
-                 IDEMPOTENCY_KEY_REUSED, LIMIT_EXCEEDED, INVALID_LIMITS -> HttpStatus.UNPROCESSABLE_CONTENT;
+                 IDEMPOTENCY_KEY_REUSED, LIMIT_EXCEEDED, INVALID_LIMITS, AMOUNT_TOO_LARGE -> HttpStatus.UNPROCESSABLE_CONTENT;
         };
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, violation.getMessage());
         problem.setTitle(violation.code().name().toLowerCase(Locale.ROOT).replace('_', ' '));
         problem.setProperty("code", violation.code().name().toLowerCase(Locale.ROOT));
         return problem;
+    }
+
+    /** Soma de centavos que estouraria o long (Math.addExact): recusa em vez de virar 500. */
+    @ExceptionHandler(ArithmeticException.class)
+    ProblemDetail amountTooLarge(ArithmeticException exception) {
+        return ruleViolated(new LedgerRuleViolation(LedgerRuleViolation.Code.AMOUNT_TOO_LARGE,
+            "valor grande demais: a soma dos centavos passa do limite aceito"));
     }
 
     /** Última barreira: corrida que passou pelas regras mas bateu numa constraint do banco. */
