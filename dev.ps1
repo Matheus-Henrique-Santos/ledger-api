@@ -6,6 +6,7 @@
     .\dev.ps1 -Acao Status
     .\dev.ps1 -Acao Reset -Sim
 #>
+#Requires -Version 5.1
 [CmdletBinding()]
 param(
     [ValidateSet('Up', 'Down', 'Reset', 'Logs', 'Status')]
@@ -21,14 +22,27 @@ function Stop-ComErro([string]$Mensagem) {
     exit 1
 }
 
+# No Windows PowerShell 5.1, o stderr de um comando nativo redirecionado vira
+# erro (NativeCommandError) e, com ErrorActionPreference = Stop, derruba o
+# script antes da mensagem amigável. As sondagens rodam com Continue e decidem
+# só pelo código de saída (comando inexistente também conta como falha).
+function Invoke-Sondagem([scriptblock]$Bloco) {
+    $ErrorActionPreference = 'Continue'
+    $global:LASTEXITCODE = -1
+    try {
+        $saida = & $Bloco 2>$null
+    } catch {
+        return @{ Ok = $false; Saida = $null }
+    }
+    return @{ Ok = ($LASTEXITCODE -eq 0); Saida = $saida }
+}
+
 function Test-Docker {
     if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
         Stop-ComErro 'Docker não encontrado. Instale o Docker Desktop com o backend WSL2.'
     }
-    docker info *> $null
-    if ($LASTEXITCODE -ne 0) { Stop-ComErro 'O Docker não está rodando. Abra o Docker Desktop e tente de novo.' }
-    docker compose version *> $null
-    if ($LASTEXITCODE -ne 0) { Stop-ComErro "Docker Compose v2 não encontrado (comando 'docker compose')." }
+    if (-not (Invoke-Sondagem { docker info }).Ok) { Stop-ComErro 'O Docker não está rodando. Abra o Docker Desktop e tente de novo.' }
+    if (-not (Invoke-Sondagem { docker compose version }).Ok) { Stop-ComErro "Docker Compose v2 não encontrado (comando 'docker compose')." }
 }
 
 function Read-DevEnv {
@@ -55,7 +69,7 @@ function Test-PortaOcupada([int]$Porta) {
 }
 
 function Test-Portas($Valores) {
-    $rodando = docker compose ps -q --status running app 2>$null
+    $rodando = (Invoke-Sondagem { docker compose ps -q --status running app }).Saida
     if ($rodando) { return }
     foreach ($porta in @($Valores.APP_PORT, $Valores.DB_PORT)) {
         if (Test-PortaOcupada ([int]$porta)) {

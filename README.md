@@ -161,6 +161,8 @@ cd ledger-api
 .\dev.ps1                 # sobe; também: -Acao Status | Logs | Down | Reset
 ```
 
+Se o PowerShell bloquear scripts: `powershell -ExecutionPolicy Bypass -File .\dev.ps1`. Funciona no Windows PowerShell 5.1 (o que vem no Windows) e no PowerShell 7. Nos exemplos com `curl`, use `curl.exe` no PowerShell: lá `curl` é apelido do `Invoke-WebRequest` e aceita outros parâmetros.
+
 **WSL / Linux:**
 
 ```bash
