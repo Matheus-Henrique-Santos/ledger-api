@@ -212,17 +212,24 @@ public class LedgerService {
 
     private void apply(Caller caller, JournalEntry entry, Consumer<Map<UUID, Account>> underLock) {
         Map<UUID, Money> net = entry.netEffectByAccount();
+        // Dono e tipo são conferidos ANTES de travar: conta alheia responde 404 sem segurar a trava de ninguém.
         Set<UUID> owned = accounts.ownedBy(caller.clientId(), net.keySet());
+        Set<UUID> others = net.keySet().stream().filter(id -> !owned.contains(id)).collect(Collectors.toSet());
+        Set<UUID> system = accounts.systemAccounts(others);
+        for (UUID id : others) {
+            if (!system.contains(id)) {
+                throw accountNotFound(id);
+            }
+        }
+        if (!system.isEmpty() && !caller.admin()) {
+            throw new LedgerRuleViolation(Code.SCOPE_REQUIRED,
+                "movimentar conta de sistema (depósito/saque) exige chave com escopo admin");
+        }
         Map<UUID, Account> locked = accounts.lockInIdOrder(net.keySet()).stream()
             .collect(Collectors.toMap(Account::id, Function.identity()));
         for (UUID id : net.keySet()) {
-            Account account = locked.get(id);
-            if (account == null || (account.type() == Account.Type.CUSTOMER && !owned.contains(id))) {
+            if (!locked.containsKey(id)) {
                 throw accountNotFound(id);
-            }
-            if (account.type() == Account.Type.SYSTEM && !caller.admin()) {
-                throw new LedgerRuleViolation(Code.SCOPE_REQUIRED,
-                    "movimentar conta de sistema (depósito/saque) exige chave com escopo admin");
             }
         }
         if (entry.reversalOf() != null && entries.findReversalOf(entry.reversalOf()).isPresent()) {

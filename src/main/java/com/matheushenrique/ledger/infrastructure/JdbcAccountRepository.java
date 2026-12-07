@@ -63,6 +63,17 @@ class JdbcAccountRepository implements AccountRepository {
     }
 
     @Override
+    public Set<UUID> systemAccounts(Collection<UUID> ids) {
+        if (ids.isEmpty()) {
+            return Set.of();
+        }
+        return Set.copyOf(jdbc.sql("SELECT id FROM accounts WHERE type = 'SYSTEM' AND id IN (:ids)")
+            .param("ids", ids)
+            .query(UUID.class)
+            .list());
+    }
+
+    @Override
     public List<Account> lockInIdOrder(Collection<UUID> ids) {
         if (ids.isEmpty()) {
             return List.of();
@@ -75,10 +86,7 @@ class JdbcAccountRepository implements AccountRepository {
 
     @Override
     public Money balanceOf(UUID accountId) {
-        Long cents = jdbc.sql("""
-                SELECT COALESCE(SUM(CASE direction WHEN 'CREDIT' THEN amount_cents ELSE -amount_cents END), 0)
-                FROM postings WHERE account_id = :id
-                """)
+        Long cents = jdbc.sql("SELECT balance_cents FROM account_balances WHERE account_id = :id")
             .param("id", accountId)
             .query(Long.class)
             .single();

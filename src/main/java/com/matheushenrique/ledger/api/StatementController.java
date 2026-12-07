@@ -31,7 +31,8 @@ class StatementController {
     record StatementResponse(List<LineResponse> lines, String nextCursor) {}
 
     record ReconciliationResponse(boolean consistent, long postingsTotalCents, long unbalancedEntries,
-                                  List<UUID> unbalancedSample, long entriesWithoutPostings, long mismatchedTransfers) {}
+                                  List<UUID> unbalancedSample, long entriesWithoutPostings, long mismatchedTransfers,
+                                  long mismatchedBalances) {}
 
     private final LedgerService ledger;
 
@@ -61,7 +62,7 @@ class StatementController {
     ResponseEntity<ReconciliationResponse> reconciliation() {
         Report r = ledger.reconcile();
         ReconciliationResponse body = new ReconciliationResponse(r.consistent(), r.postingsTotalCents(), r.unbalancedEntries(),
-            r.unbalancedSample(), r.entriesWithoutPostings(), r.mismatchedTransfers());
+            r.unbalancedSample(), r.entriesWithoutPostings(), r.mismatchedTransfers(), r.mismatchedBalances());
         return ResponseEntity.status(r.consistent() ? HttpStatus.OK : HttpStatus.CONFLICT).body(body);
     }
 

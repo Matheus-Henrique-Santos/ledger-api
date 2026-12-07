@@ -7,10 +7,11 @@ import java.util.UUID;
 public interface ReconciliationRepository {
 
     record Report(long postingsTotalCents, long unbalancedEntries, List<UUID> unbalancedSample,
-                  long entriesWithoutPostings, long mismatchedTransfers) {
+                  long entriesWithoutPostings, long mismatchedTransfers, long mismatchedBalances) {
 
         public boolean consistent() {
-            return postingsTotalCents == 0 && unbalancedEntries == 0 && entriesWithoutPostings == 0 && mismatchedTransfers == 0;
+            return postingsTotalCents == 0 && unbalancedEntries == 0 && entriesWithoutPostings == 0 && mismatchedTransfers == 0
+                && mismatchedBalances == 0;
         }
     }
 

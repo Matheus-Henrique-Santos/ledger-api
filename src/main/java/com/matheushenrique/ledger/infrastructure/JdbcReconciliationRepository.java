@@ -33,6 +33,13 @@ class JdbcReconciliationRepository implements ReconciliationRepository {
                    OR NOT EXISTS (SELECT 1 FROM postings c WHERE c.entry_id = t.entry_id AND c.account_id = t.to_account_id
                                     AND c.direction = 'CREDIT' AND c.amount_cents = t.amount_cents)
                 """).query(Long.class).single();
-        return new Report(total, unbalancedCount, sample, withoutPostings, mismatched);
+        // Saldo materializado x soma das partidas (conta sem linha de saldo também conta como divergente).
+        long mismatchedBalances = jdbc.sql("""
+                SELECT COUNT(*) FROM accounts a
+                LEFT JOIN account_balances b ON b.account_id = a.id
+                LEFT JOIN (SELECT account_id, SUM(%s) AS total FROM postings GROUP BY account_id) p ON p.account_id = a.id
+                WHERE b.account_id IS NULL OR b.balance_cents <> COALESCE(p.total, 0)
+                """.formatted(EFFECT)).query(Long.class).single();
+        return new Report(total, unbalancedCount, sample, withoutPostings, mismatched, mismatchedBalances);
     }
 }

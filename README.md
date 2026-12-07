@@ -111,6 +111,9 @@ Os limites são conferidos com a conta travada, então transferências simultân
 3. As contas envolvidas são travadas com `SELECT … FOR UPDATE` em ordem de id, então A→B e B→A ao mesmo tempo não geram deadlock.
 4. Se uma regra falha (saldo insuficiente, conta bloqueada), a transação inteira volta, inclusive a chave: o cliente pode tentar de novo com a mesma chave.
 5. No banco, lançamentos e partidas não aceitam `UPDATE`/`DELETE`, e um gatilho adiado confere no `COMMIT` que cada lançamento fecha em zero, mesmo para quem escreve direto no SQL.
+6. Dono da conta é conferido **antes** de travar: conta de outro cliente responde 404 sem segurar (nem esperar) a trava dela.
+7. Saldo é **materializado** em `account_balances` (saldo + `version`): um gatilho atualiza a linha na mesma transação de cada partida, então consultar saldo é O(1) e nada grava partida sem mexer no saldo. `UPDATE`/`DELETE` direto nessa tabela é recusado; a conciliação ainda soma as partidas e derruba o health se divergir.
+8. Ordem do extrato: `postings.seq` vem de uma sequência global; como toda partida de uma conta entra com a conta travada, **por conta** o `seq` cresce na ordem dos `COMMIT`s.
 
 ## Conciliação
 
@@ -119,7 +122,8 @@ Os limites são conferidos com a conta travada, então transferências simultân
 - soma de todas as partidas = 0 (débitos = créditos no razão inteiro);
 - nenhum lançamento desbalanceado ou com menos de duas partidas;
 - nenhum lançamento sem partidas;
-- toda transferência tem débito na origem e crédito no destino com o mesmo valor.
+- toda transferência tem débito na origem e crédito no destino com o mesmo valor;
+- o saldo materializado de cada conta (`account_balances`) é igual à soma das partidas dela (`mismatchedBalances`).
 
 O último resultado do job aparece em `/actuator/health` como componente `ledger` (DOWN se algo diverge) e divergências vão para o log como erro.
 
@@ -196,6 +200,7 @@ As portas ficam presas a `127.0.0.1` e podem ser trocadas no `.env`.
 - `LedgerFlowIT`: depósito, transferência, estorno (e estorno repetido → 409), e o banco recusando `UPDATE` e lançamento desbalanceado feito direto no SQL.
 - `LimitWindowTest`, `TransferLimitsIT`: janelas do dia e da noite (20:00/06:00, virada da meia-noite, dia local ≠ dia UTC) com relógio controlável; 20 transferências simultâneas de R$ 600,00 com limite de R$ 5.000,00 → exatamente 8 passam; limites próprios e conta bloqueada.
 - `StatementReconciliationIT`: 25 lançamentos em páginas de 10 → 10/10/5 sem repetição nem buraco e saldo após cada linha correto; cursor inválido → 400; lançamento forjado sem partidas → conciliação 409 e health `ledger` DOWN.
+- `MaterializedBalanceIT`: 1.000 lançamentos aleatórios (2 e 3 partidas, com recusas por saldo) → saldo materializado = soma das partidas em todas as contas e `version` = nº de partidas; `UPDATE`/`DELETE` direto em `account_balances` recusado; divergência forçada → conciliação acusa e health DOWN; conta de outro cliente travada por outra transação → 404 imediato, sem esperar a trava.
 - `OutboxKafkaIT`: Kafka real via Testcontainers; 4 transferências confirmadas → exatamente 4 mensagens com `event-id` distintos, nenhuma para o replay nem para a recusada, outbox zerado.
 - `TransferConcurrencyIT`: 50 saques simultâneos de R$ 1,00 numa conta com R$ 10,00 → exatamente 10 passam e o saldo termina em zero; 40 transferências cruzadas A↔B sem deadlock; 20 pedidos simultâneos com a mesma chave → uma transferência só.
 

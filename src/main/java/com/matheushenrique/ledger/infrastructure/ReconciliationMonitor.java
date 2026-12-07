@@ -49,6 +49,7 @@ class ReconciliationMonitor implements HealthIndicator {
             .withDetail("unbalancedEntries", report.unbalancedEntries())
             .withDetail("entriesWithoutPostings", report.entriesWithoutPostings())
             .withDetail("mismatchedTransfers", report.mismatchedTransfers())
+            .withDetail("mismatchedBalances", report.mismatchedBalances())
             .build();
     }
 }
