@@ -8,10 +8,12 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
 @SpringBootTest(properties = {"ledger.dev-seed.enabled=true", "ledger.dev-seed.api-key=lg_dev_matheus_teste"})
 @Import(PostgresContainerConfig.class)
+@ActiveProfiles("dev")
 class DevSeedIT {
 
     @Autowired

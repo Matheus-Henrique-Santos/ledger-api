@@ -10,6 +10,7 @@ import java.util.Base64;
 import java.util.HexFormat;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -19,6 +20,9 @@ public class ApiClientService {
 
     public static final String KEY_PREFIX = "lg_";
 
+    /** Chaves de desenvolvimento (públicas no README e nos scripts): só autenticam com o profile dev. */
+    public static final String DEV_KEY_PREFIX = "lg_dev_";
+
     /** Cliente recém-criado e a chave em claro, mostrada uma única vez. */
     public record Issued(Caller caller, String apiKey) {}
 
@@ -26,10 +30,13 @@ public class ApiClientService {
 
     private final ApiClientRepository clients;
     private final Clock clock;
+    private final boolean devKeysAllowed;
 
-    public ApiClientService(ApiClientRepository clients, Clock clock) {
+    public ApiClientService(ApiClientRepository clients, Clock clock,
+            @Value("${ledger.dev-keys-allowed:false}") boolean devKeysAllowed) {
         this.clients = clients;
         this.clock = clock;
+        this.devKeysAllowed = devKeysAllowed;
     }
 
     @Transactional
@@ -48,6 +55,9 @@ public class ApiClientService {
         if (!apiKey.startsWith(KEY_PREFIX) || apiKey.length() < 16) {
             throw new IllegalArgumentException("chave de API deve começar com " + KEY_PREFIX + " e ter 16+ caracteres");
         }
+        if (apiKey.startsWith(DEV_KEY_PREFIX) && !devKeysAllowed) {
+            throw new IllegalStateException("chaves " + DEV_KEY_PREFIX + "… só existem com o profile dev");
+        }
         return clients.insertIfAbsent(new Caller(UUID.randomUUID(), name, admin), hash(apiKey),
             clock.instant().truncatedTo(ChronoUnit.MICROS));
     }
@@ -55,6 +65,10 @@ public class ApiClientService {
     @Transactional(readOnly = true)
     public Optional<Caller> authenticate(String apiKey) {
         if (apiKey == null || !apiKey.startsWith(KEY_PREFIX) || apiKey.length() > 200) {
+            return Optional.empty();
+        }
+        // Mesmo que um banco restaurado de desenvolvimento traga a chave, fora do profile dev ela não entra.
+        if (!devKeysAllowed && apiKey.startsWith(DEV_KEY_PREFIX)) {
             return Optional.empty();
         }
         return clients.findActiveByKeyHash(hash(apiKey));

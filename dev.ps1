@@ -90,6 +90,7 @@ function Start-Stack {
     Write-Host ''
     Write-Host 'ledger-api no ar:' -ForegroundColor Green
     Write-Host "  Saúde:  http://localhost:$($valores.APP_PORT)/actuator/health"
+    Write-Host "  Swagger UI: http://localhost:$($valores.APP_PORT)/swagger-ui.html"
     Write-Host "  Banco:  postgresql://ledger@localhost:$($valores.DB_PORT)/ledger"
     Write-Host "  Chave de API (usuário Matheus, admin): $($valores.DEV_API_KEY)"
     Write-Host "  Exemplo: curl.exe -H 'Authorization: Bearer $($valores.DEV_API_KEY)' http://localhost:$($valores.APP_PORT)/v1/reconciliation"

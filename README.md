@@ -43,7 +43,7 @@ Toda rota `/v1/**` exige uma chave de API: `Authorization: Bearer lg_…`. Cada 
 - Só o hash SHA-256 da chave fica no banco (`api_clients`); a chave em claro não é recuperável.
 - Escopo **admin** libera o que é de backoffice: lançamento manual e estorno (`/v1/entries`, inclusive depósito/saque pela conta de sistema), `PUT /limits`, `block`/`unblock` e `/v1/reconciliation`. Sem ele: **403** `scope_required`. Entre contas de cliente, dinheiro só se move por `/v1/transfers`, onde valem limites e idempotência.
 - `/actuator/health`, o contrato OpenAPI (`/v3/api-docs`) e a Swagger UI (`/swagger-ui.html`) são públicos; na Swagger UI, use **Authorize** com a chave.
-- No ambiente local o compose liga `DEV_SEED=true` e cria o cliente **Matheus** (admin) com a chave `lg_dev_matheus_123`, impressa pelo `dev.sh`/`dev.ps1`. Em produção `DEV_SEED` fica desligado (padrão) e nada é criado.
+- No ambiente local o compose liga `DEV_SEED=true` e cria o cliente **Matheus** (admin) com a chave `lg_dev_matheus_123`, impressa pelo `dev.sh`/`dev.ps1`. Em produção `DEV_SEED` fica desligado (padrão) e nada é criado. A chave só vale com o profile `dev` (`SPRING_PROFILES_ACTIVE=dev`, também ligado pelo compose): fora dele qualquer chave `lg_dev_…` responde 401 mesmo que exista no banco, e `DEV_SEED=true` sem o profile impede a aplicação de subir.
 
 | Método | Rota | O que faz |
 |---|---|---|

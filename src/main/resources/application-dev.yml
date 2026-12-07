@@ -1,0 +1,4 @@
+# Profile de desenvolvimento (SPRING_PROFILES_ACTIVE=dev, ligado pelo compose local).
+ledger:
+  # Chaves lg_dev_… (públicas no README e nos scripts) só autenticam neste profile.
+  dev-keys-allowed: true

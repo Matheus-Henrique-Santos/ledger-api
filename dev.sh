@@ -59,6 +59,7 @@ case "$acao" in
     echo
     echo "ledger-api no ar:"
     echo "  Saúde:  http://localhost:${APP_PORT}/actuator/health"
+    echo "  Swagger UI: http://localhost:${APP_PORT}/swagger-ui.html"
     echo "  Banco:  postgresql://ledger@localhost:${DB_PORT}/ledger"
     echo "  Chave de API (usuário Matheus, admin): ${DEV_API_KEY}"
     echo "  Exemplo: curl -H 'Authorization: Bearer ${DEV_API_KEY}' http://localhost:${APP_PORT}/v1/reconciliation"
