@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sobe o ledger-api localmente (Linux/WSL). Uso: ./dev.sh [up|down|reset|logs|status]
+# Sobe o ledger-api localmente (Linux/WSL). Uso: ./dev.sh [up|down|reset|logs|status|validate]
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -48,21 +48,36 @@ avisar_mnt_c() {
   fi
 }
 
+subir() {
+  checar_docker
+  ler_env
+  avisar_mnt_c
+  checar_portas
+  echo "Subindo a stack (o primeiro build baixa o Gradle e as dependências; pode levar alguns minutos)..."
+  docker compose up -d --build --wait
+  echo
+  echo "ledger-api no ar:"
+  echo "  Saúde:  http://localhost:${APP_PORT}/actuator/health"
+  echo "  Swagger UI: http://localhost:${APP_PORT}/swagger-ui.html"
+  echo "  Banco:  postgresql://ledger@localhost:${DB_PORT}/ledger"
+  echo "  Chave de API (usuário Matheus, admin): ${DEV_API_KEY}"
+  echo "  Exemplo: curl -H 'Authorization: Bearer ${DEV_API_KEY}' http://localhost:${APP_PORT}/v1/reconciliation"
+}
+
+# Confere a API de ponta a ponta (validate/validate.mjs); sobe a stack antes, se preciso.
+validar() {
+  command -v node >/dev/null 2>&1 || falha "Node.js não encontrado (a validação usa Node 20+). Instale com 'nvm install --lts'."
+  ler_env
+  curl -fsS "http://localhost:${APP_PORT}/actuator/health/readiness" >/dev/null 2>&1 || subir
+  node validate/validate.mjs --base-url "http://localhost:${APP_PORT}" --key "$DEV_API_KEY"
+}
+
 case "$acao" in
   up)
-    checar_docker
-    ler_env
-    avisar_mnt_c
-    checar_portas
-    echo "Subindo a stack (o primeiro build baixa o Gradle e as dependências; pode levar alguns minutos)..."
-    docker compose up -d --build --wait
-    echo
-    echo "ledger-api no ar:"
-    echo "  Saúde:  http://localhost:${APP_PORT}/actuator/health"
-    echo "  Swagger UI: http://localhost:${APP_PORT}/swagger-ui.html"
-    echo "  Banco:  postgresql://ledger@localhost:${DB_PORT}/ledger"
-    echo "  Chave de API (usuário Matheus, admin): ${DEV_API_KEY}"
-    echo "  Exemplo: curl -H 'Authorization: Bearer ${DEV_API_KEY}' http://localhost:${APP_PORT}/v1/reconciliation"
+    subir
+    ;;
+  validate)
+    validar
     ;;
   down)
     checar_docker
@@ -92,6 +107,6 @@ case "$acao" in
     fi
     ;;
   *)
-    falha "ação desconhecida: $acao (use up, down, reset, logs ou status)"
+    falha "ação desconhecida: $acao (use up, down, reset, logs, status ou validate)"
     ;;
 esac

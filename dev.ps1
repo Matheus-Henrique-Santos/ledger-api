@@ -4,12 +4,13 @@
 .EXAMPLE
     .\dev.ps1                # sobe
     .\dev.ps1 -Acao Status
+    .\dev.ps1 Validate       # confere a API de ponta a ponta
     .\dev.ps1 -Acao Reset -Sim
 #>
 #Requires -Version 5.1
 [CmdletBinding()]
 param(
-    [ValidateSet('Up', 'Down', 'Reset', 'Logs', 'Status')]
+    [ValidateSet('Up', 'Down', 'Reset', 'Logs', 'Status', 'Validate')]
     [string]$Acao = 'Up',
     [switch]$Sim
 )
@@ -96,8 +97,26 @@ function Start-Stack {
     Write-Host "  Exemplo: curl.exe -H 'Authorization: Bearer $($valores.DEV_API_KEY)' http://localhost:$($valores.APP_PORT)/v1/reconciliation"
 }
 
+# Confere a API de ponta a ponta (validate/validate.mjs); sobe a stack antes, se preciso.
+function Invoke-Validate {
+    if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+        Stop-ComErro "Node.js não encontrado (a validação usa Node 20+). Instale com 'winget install OpenJS.NodeJS.LTS' e abra outro terminal."
+    }
+    $valores = Read-DevEnv
+    $url = "http://localhost:$($valores.APP_PORT)"
+    try {
+        Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 "$url/actuator/health/readiness" | Out-Null
+    } catch {
+        Start-Stack
+    }
+    $argumentos = @('validate/validate.mjs', '--base-url', $url, '--key', $valores.DEV_API_KEY)
+    & node @argumentos
+    exit $LASTEXITCODE
+}
+
 switch ($Acao) {
     'Up' { Start-Stack }
+    'Validate' { Invoke-Validate }
     'Down' { Test-Docker; docker compose down }
     'Reset' {
         Test-Docker

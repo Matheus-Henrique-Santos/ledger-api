@@ -193,7 +193,7 @@ Pré-requisito: **Docker** (Docker Desktop com WSL2 no Windows, ou Docker Engine
 ```powershell
 git clone https://github.com/Matheus-Henrique-Santos/ledger-api.git
 cd ledger-api
-.\dev.ps1                 # sobe; também: -Acao Status | Logs | Down | Reset
+.\dev.ps1                 # sobe; também: -Acao Status | Logs | Down | Reset | Validate
 ```
 
 Se o PowerShell bloquear scripts: `powershell -ExecutionPolicy Bypass -File .\dev.ps1`. Funciona no Windows PowerShell 5.1 (o que vem no Windows) e no PowerShell 7. Nos exemplos com `curl`, use `curl.exe` no PowerShell: lá `curl` é apelido do `Invoke-WebRequest` e aceita outros parâmetros.
@@ -203,7 +203,7 @@ Se o PowerShell bloquear scripts: `powershell -ExecutionPolicy Bypass -File .\de
 ```bash
 git clone https://github.com/Matheus-Henrique-Santos/ledger-api.git ~/ledger-api
 cd ~/ledger-api
-./dev.sh                  # sobe; também: status | logs | down | reset
+./dev.sh                  # sobe; também: status | logs | down | reset | validate
 ```
 
 O script confere o Docker, cria o `.env`, recusa porta ocupada com mensagem clara, sobe a stack e espera o healthcheck.
@@ -217,6 +217,27 @@ O script confere o Docker, cria o `.env`, recusa porta ocupada com mensagem clar
 | Kafka | só na rede do compose (`kafka:9092`), tópico `ledger.transfers` |
 
 As portas ficam presas a `127.0.0.1` e podem ser trocadas no `.env`.
+
+### Validar no seu PC
+
+Um comando sobe a stack (se ainda não estiver no ar) e percorre a API como um cliente faria: contas (CPF inválido recusado), depósito em partida dobrada, transferência idempotente, saldo insuficiente, limite, conta bloqueada, extrato paginado, estorno único e conciliação do razão. Cria contas novas a cada execução e pode rodar várias vezes no mesmo banco.
+
+```bash
+./dev.sh validate          # WSL / Linux
+```
+
+```powershell
+.\dev.ps1 Validate         # Windows (PowerShell 5.1 ou 7)
+```
+
+Precisa do **Node.js 20+** (Windows: `winget install OpenJS.NodeJS.LTS`; WSL: `nvm install --lts`), sem instalar pacote nenhum. Cada fluxo sai com ✓ ou ✗ e o motivo, e no fim vem o resumo:
+
+```text
+Validação: 10/10 fluxos ok
+Relatório: validacao/2026-12-17_2105/relatorio.md
+```
+
+A pasta `validacao/<data>/` (fora do Git) guarda `relatorio.md`, `resultado.json`, `extrato.json` e `conciliacao.json`. O código de saída é diferente de 0 se algum fluxo falhar. O CI roda os dois scripts a cada mudança.
 
 ## Testes
 
