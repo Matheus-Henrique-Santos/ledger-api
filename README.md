@@ -1,8 +1,12 @@
 # ledger-api
 
+[![CI](https://github.com/Matheus-Henrique-Santos/ledger-api/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Matheus-Henrique-Santos/ledger-api/actions/workflows/ci.yml)
+
 Razão contábil de contas digitais em **Java 25 + Spring Boot 4**: lançamentos em partida dobrada imutáveis, transferências idempotentes estilo Pix, concorrência segura sobre PostgreSQL e eventos publicados por outbox transacional.
 
-> Status: **em construção** — fases A a F entregues (fundação, razão em partida dobrada, transferências idempotentes, limites e Pix noturno, eventos via outbox + Kafka, extrato e conciliação). O roadmap abaixo mostra o que já existe e o que vem.
+**Status:** funcional e validado de ponta a ponta — fases A a H concluídas (roadmap abaixo). O CI roda a suíte completa contra PostgreSQL e Kafka reais (Testcontainers) e sobe a stack com o mesmo `./dev.sh` do PC para abrir contas, depositar, transferir e ler o evento publicado.
+
+Para experimentar: `./dev.sh` (ou `.\dev.ps1` no Windows) e abra o Swagger UI em <http://localhost:8060/swagger-ui.html> com a chave de desenvolvimento `lg_dev_matheus_123` — detalhes em [Rodar localmente](#rodar-localmente) e exemplos prontos com `curl` em [API](#api).
 
 ## Por que este projeto
 
@@ -32,7 +36,7 @@ Sistemas de conta digital erram sempre nos mesmos lugares: dinheiro em `double`,
 | E | Outbox transacional + Kafka (KRaft no compose) | ✅ |
 | F | Extrato paginado por cursor e conciliação (débitos = créditos) | ✅ |
 | G | Segurança (chave de API multi-cliente, escopo admin), OpenAPI/Swagger UI | ✅ |
-| H | Revisão final e validação ponta a ponta | ⏳ |
+| H | Revisão final e validação ponta a ponta (revisões de domínio/segurança e de API/documentação, correções com teste de regressão) | ✅ |
 
 ## API
 
