@@ -5,6 +5,7 @@ out/
 *.iml
 .vscode/
 .env
+/validacao/
 
 # Configuração local de assistentes de código e notas de trabalho
 .claude/
