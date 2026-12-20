@@ -1,6 +1,7 @@
 package com.matheushenrique.ledger.api;
 
 import com.matheushenrique.ledger.domain.LedgerRuleViolation;
+import java.sql.SQLException;
 import java.util.List;
 import java.util.Locale;
 import org.springframework.beans.TypeMismatchException;
@@ -74,7 +75,7 @@ class LedgerExceptionHandler extends ResponseEntityExceptionHandler {
             case INVALID_IDEMPOTENCY_KEY, INVALID_CURSOR, INVALID_LIMIT -> HttpStatus.BAD_REQUEST;
             case SCOPE_REQUIRED -> HttpStatus.FORBIDDEN;
             case INVALID_DOCUMENT, INVALID_POSTING, UNBALANCED_ENTRY, INSUFFICIENT_FUNDS, ACCOUNT_BLOCKED,
-                 IDEMPOTENCY_KEY_REUSED, LIMIT_EXCEEDED, INVALID_LIMITS, AMOUNT_TOO_LARGE -> HttpStatus.UNPROCESSABLE_CONTENT;
+                 IDEMPOTENCY_KEY_REUSED, LIMIT_EXCEEDED, INVALID_LIMITS, AMOUNT_TOO_LARGE, NOT_REVERSIBLE -> HttpStatus.UNPROCESSABLE_CONTENT;
         };
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, violation.getMessage());
         problem.setTitle(violation.code().name().toLowerCase(Locale.ROOT).replace('_', ' '));
@@ -89,9 +90,18 @@ class LedgerExceptionHandler extends ResponseEntityExceptionHandler {
             "valor grande demais: a soma dos centavos passa do limite aceito"));
     }
 
+    /** SQLSTATE do PostgreSQL para texto que ele não guarda (o caractere nulo). */
+    private static final String UNSTORABLE_TEXT = "22021";
+
     /** Última barreira: corrida que passou pelas regras mas bateu numa constraint do banco. */
     @ExceptionHandler(DataIntegrityViolationException.class)
     ProblemDetail conflict(DataIntegrityViolationException exception) {
+        if (exception.getMostSpecificCause() instanceof SQLException sql && UNSTORABLE_TEXT.equals(sql.getSQLState())) {
+            ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST,
+                "o corpo tem um caractere que não pode ser gravado (nulo)");
+            problem.setProperty("code", "malformed_body");
+            return problem;
+        }
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT,
             "a operação conflita com o estado atual do razão; consulte e tente de novo");
         problem.setProperty("code", "conflict");

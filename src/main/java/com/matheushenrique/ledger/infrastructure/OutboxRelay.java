@@ -2,11 +2,14 @@ package com.matheushenrique.ledger.infrastructure;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Function;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.errors.RetriableException;
@@ -23,15 +26,16 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Publica o outbox no Kafka, fora da transação de negócio (o lançamento já foi confirmado quando o evento
- * chega aqui). Cada lote trava as linhas pendentes com SKIP LOCKED (várias instâncias não publicam o mesmo
- * evento ao mesmo tempo), dispara todos os envios de uma vez e só marca published_at depois do ack do broker.
- * Se o processo cair entre o ack e o COMMIT, o evento sai de novo: a entrega é at-least-once e o consumidor
- * deduplica pelo header event-id. A ordem por chave (conta de origem) vem do produtor idempotente.
+ * chega aqui). Um relay por vez publica, sob trava consultiva do PostgreSQL: com várias instâncias, duas
+ * publicando lotes diferentes trocariam a ordem dos eventos de uma mesma conta. O published_at só é gravado
+ * depois do ack do broker. Se o processo cair entre o ack e o COMMIT, o evento sai de novo: a entrega é
+ * at-least-once e o consumidor deduplica pelo header event-id. Eventos da mesma chave (conta de origem) saem
+ * um depois do ack do outro, então chegam ao tópico na ordem em que foram gravados.
  *
  * <p>Falhas:
  * <ul>
- *   <li>temporárias (broker fora, timeout): o evento fica pendente e o lote para; sai quando o broker volta,
- *       sem gastar tentativas;</li>
+ *   <li>temporárias (broker fora, timeout): o evento fica pendente e o lote para, sem enviar os seguintes; sai
+ *       quando o broker volta, sem gastar tentativas;</li>
  *   <li>definitivas (ex.: mensagem maior que o limite do broker): conta uma tentativa; depois de
  *       {@code max-attempts} o evento é marcado como venenoso (failed_at) e sai da fila sem travar os outros.</li>
  * </ul>
@@ -43,8 +47,13 @@ class OutboxRelay {
 
     private static final Logger log = LoggerFactory.getLogger(OutboxRelay.class);
     private static final int PURGE_BATCH = 1_000;
+    /** Trava consultiva que deixa um relay publicar por vez, mesmo com várias instâncias no ar. */
+    private static final long RELAY_LOCK = 4_815_160_001L;
 
-    private record Pending(long id, String eventId, String type, String key, String payload) {}
+    record Pending(long id, String eventId, String type, String key, String payload) {}
+
+    /** Evento enviado e a falha, ou null se o broker confirmou. */
+    record Outcome(Pending event, Throwable failure) {}
 
     private record BatchResult(int published, boolean brokerDown) {}
 
@@ -108,25 +117,25 @@ class OutboxRelay {
     }
 
     private BatchResult publishBatch() {
+        boolean alone = jdbc.sql("SELECT pg_try_advisory_xact_lock(:key)")
+            .param("key", RELAY_LOCK).query(Boolean.class).single();
+        if (!alone) {
+            return new BatchResult(0, false);
+        }
         List<Pending> pending = jdbc.sql("""
                 SELECT id, event_id, event_type, partition_key, payload::text AS payload
                 FROM outbox_events WHERE published_at IS NULL AND failed_at IS NULL
-                ORDER BY id LIMIT :limit FOR UPDATE SKIP LOCKED
+                ORDER BY id LIMIT :limit FOR UPDATE
                 """)
             .param("limit", batchSize)
             .query((rs, row) -> new Pending(rs.getLong("id"), rs.getString("event_id"), rs.getString("event_type"),
                 rs.getString("partition_key"), rs.getString("payload")))
             .list();
-        // Dispara o lote inteiro antes de esperar: um ack lento não serializa os outros envios.
-        List<CompletableFuture<?>> sent = new ArrayList<>(pending.size());
-        for (Pending event : pending) {
-            sent.add(send(event));
-        }
         int published = 0;
         boolean brokerDown = false;
-        for (int i = 0; i < pending.size(); i++) {
-            Pending event = pending.get(i);
-            Throwable failure = await(sent.get(i));
+        for (Outcome outcome : sendInOrder(pending, this::send)) {
+            Pending event = outcome.event();
+            Throwable failure = outcome.failure();
             if (failure == null) {
                 jdbc.sql("UPDATE outbox_events SET published_at = now(), last_error = NULL WHERE id = :id")
                     .param("id", event.id()).update();
@@ -143,6 +152,41 @@ class OutboxRelay {
             log.warn("outbox: broker indisponível; {} de {} eventos publicados, o resto sai no próximo ciclo", published, pending.size());
         }
         return new BatchResult(published, brokerDown);
+    }
+
+    /**
+     * Envia em rodadas com no máximo um evento por chave: os de chaves diferentes saem juntos, e o próximo da
+     * mesma chave só depois do ack do anterior. Assim uma falha no meio não deixa o estorno passar à frente da
+     * transferência. Na primeira falha temporária nada mais é enviado; os que sobraram não voltam no resultado.
+     */
+    static List<Outcome> sendInOrder(List<Pending> pending, Function<Pending, CompletableFuture<?>> sender) {
+        List<Outcome> outcomes = new ArrayList<>(pending.size());
+        List<Pending> remaining = pending;
+        boolean stop = false;
+        while (!remaining.isEmpty() && !stop) {
+            Set<String> keys = new HashSet<>();
+            List<Pending> later = new ArrayList<>();
+            List<Pending> round = new ArrayList<>();
+            List<CompletableFuture<?>> sent = new ArrayList<>();
+            for (Pending event : remaining) {
+                if (!keys.add(event.key())) {
+                    later.add(event);
+                } else if (!stop) {
+                    CompletableFuture<?> future = sender.apply(event);
+                    round.add(event);
+                    sent.add(future);
+                    // Sem metadata do broker, cada envio esperaria o max.block.ms inteiro: o primeiro já basta.
+                    stop = future.isCompletedExceptionally() && isTransient(await(future));
+                }
+            }
+            for (int i = 0; i < round.size(); i++) {
+                Throwable failure = await(sent.get(i));
+                stop |= failure != null && isTransient(failure);
+                outcomes.add(new Outcome(round.get(i), failure));
+            }
+            remaining = later;
+        }
+        return outcomes;
     }
 
     private void recordPermanentFailure(Pending event, Throwable failure) {

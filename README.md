@@ -16,7 +16,7 @@ Sistemas de conta digital erram sempre nos mesmos lugares: dinheiro em `double`,
 
 | Tema | Decisão |
 |---|---|
-| Dinheiro | Centavos em `long` (`Money`), aritmética com `Math.*Exact` (estouro é erro, nunca dá a volta). `BigDecimal` só para taxas. |
+| Dinheiro | Centavos em `long` (`Money`); centavo fracionado no JSON (`19.99`) é recusado com 400, nunca truncado; aritmética com `Math.*Exact` (estouro é erro, nunca dá a volta). `BigDecimal` só para taxas. |
 | Razão | Partida dobrada: todo lançamento tem débitos = créditos. Lançamentos nunca sofrem `UPDATE`; estorno é um lançamento inverso. |
 | Saldo | Soma dos lançamentos + snapshot diário para não varrer o histórico inteiro. |
 | Concorrência | `SELECT … FOR UPDATE` nas contas envolvidas, sempre em ordem de id (sem deadlock entre A→B e B→A). |
@@ -51,7 +51,7 @@ Toda rota `/v1/**` exige uma chave de API: `Authorization: Bearer lg_…`. Cada 
 
 | Método | Rota | O que faz |
 |---|---|---|
-| `POST` | `/v1/accounts` | Abre conta de cliente (`holderName`, `document` CPF/CNPJ com ou sem máscara) |
+| `POST` | `/v1/accounts` | Abre conta de cliente (`holderName`, `document` CPF/CNPJ com ou sem máscara; CNPJ com letras aceito) |
 | `GET` | `/v1/accounts/{id}` | Conta com saldo (`balanceCents` e `balance`) |
 | `POST` | `/v1/transfers` | Transferência entre contas; exige `Idempotency-Key` |
 | `GET` | `/v1/transfers/{id}` | Consulta uma transferência |
@@ -62,7 +62,7 @@ Toda rota `/v1/**` exige uma chave de API: `Authorization: Bearer lg_…`. Cada 
 | `GET` | `/v1/reconciliation` | Confere o razão inteiro (200 consistente, 409 se algo diverge) |
 | `POST` | `/v1/entries` | Lançamento manual em partida dobrada (2+ partidas que fecham em zero) — admin; aceita `Idempotency-Key` |
 | `GET` | `/v1/entries/{id}` | Consulta um lançamento |
-| `POST` | `/v1/entries/{id}/reversal` | Estorna um lançamento (uma vez só) — admin; estorno de transferência devolve o uso do limite do dia |
+| `POST` | `/v1/entries/{id}/reversal` | Estorna um lançamento (uma vez só; um estorno não pode ser estornado) — admin; estorno de transferência devolve o uso do limite do dia |
 
 A conta `00000000-0000-0000-0000-000000000001` é a **Liquidação** (conta de sistema): é a contrapartida de depósitos e pode ficar negativa.
 
@@ -113,7 +113,7 @@ Erros seguem a RFC 9457 (`application/problem+json`) com um `code` estável, tam
 | 400 | `validation_failed` (com `errors[]` por campo), `malformed_body`, `missing_header`, `invalid_parameter`, `invalid_idempotency_key` (8 a 64 caracteres: letras, números, `. _ : -`), `invalid_cursor`, `invalid_limit` (`limit` do extrato fora de 1–100); valores acima de R$ 1 trilhão por lançamento caem em `validation_failed` |
 | 404 | `account_not_found`, `entry_not_found`, `transfer_not_found` |
 | 409 | `already_reversed`, `conflict` (corrida que bateu numa constraint do banco; consulte e tente de novo) |
-| 422 | `insufficient_funds`, `limit_exceeded`, `invalid_limits`, `unbalanced_entry`, `invalid_posting`, `invalid_document`, `account_blocked`, `idempotency_key_reused`, `amount_too_large` (soma de centavos que estouraria o limite) |
+| 422 | `insufficient_funds`, `limit_exceeded`, `invalid_limits`, `unbalanced_entry`, `invalid_posting`, `invalid_document`, `account_blocked`, `idempotency_key_reused`, `not_reversible` (o lançamento já é um estorno), `amount_too_large` (soma de centavos que estouraria o limite) |
 
 ### Limites e Pix noturno
 
@@ -122,7 +122,7 @@ Transferências de contas de cliente respeitam dois limites, contados no fuso `A
 - **Diário** (padrão R$ 5.000,00): soma das saídas desde a meia-noite local.
 - **Noturno** (padrão R$ 1.000,00): das 20:00 às 06:00, como a regra do Pix noturno do Banco Central. A janela cruza a meia-noite: às 02:00 contam as saídas desde as 20:00 da véspera.
 
-Os limites são conferidos com a conta travada, então transferências simultâneas não estouram o teto. Padrões, fuso e horário noturno ficam em `application.yml` (`ledger.limits.*`); cada conta pode ter limites próprios.
+Os limites são conferidos com a conta travada, então transferências simultâneas não estouram o teto. A janela é a do instante gravado na transferência: a que chega às 23:59 e espera a trava até 00:00 conta no dia em que chegou. Padrões, fuso e horário noturno ficam em `application.yml` (`ledger.limits.*`); cada conta pode ter limites próprios.
 
 ### Como a idempotência e a concorrência funcionam
 
@@ -154,12 +154,12 @@ Cada transferência confirmada grava um evento `TransferCompleted` na tabela `ou
 
 Um relay agendado publica os pendentes no tópico `ledger.transfers`:
 
-- trava o lote com `FOR UPDATE SKIP LOCKED` (várias instâncias não disputam o mesmo evento);
-- chave da mensagem = conta de origem, então os eventos de uma conta chegam em ordem na mesma partição;
+- um relay publica por vez, sob trava consultiva do PostgreSQL: com várias instâncias, as outras esperam o próximo ciclo em vez de trocar a ordem dos eventos;
+- chave da mensagem = conta de origem, e o próximo evento da mesma chave só sai depois do ack do anterior, então os eventos de uma conta chegam em ordem na mesma partição;
 - produtor idempotente com `acks=all`; `published_at` só é gravado depois do ack do broker;
 - headers `event-id` e `event-type`. A entrega é **at-least-once**: se o processo cair entre o ack e o `COMMIT`, o evento sai de novo, e o consumidor deduplica pelo `event-id`.
-- o lote inteiro é disparado de uma vez e os acks são esperados depois (um ack lento não serializa os demais);
-- **broker fora** (timeout, erro retentável): o evento continua pendente sem gastar tentativas e sai quando o Kafka volta — a transação de negócio nunca espera o Kafka;
+- eventos de contas diferentes são disparados juntos e os acks são esperados depois (uma conta lenta não serializa as demais);
+- **broker fora** (timeout, erro retentável): o evento continua pendente sem gastar tentativas, o lote para ali e tudo sai quando o Kafka volta — a transação de negócio nunca espera o Kafka;
 - **evento venenoso** (recusa definitiva, ex.: maior que o limite do broker): cada falha conta uma tentativa; depois de `ledger.outbox.max-attempts` (padrão 10) ele recebe `failed_at`, sai da fila com o motivo em `last_error` e não trava os próximos;
 - publicados há mais de `ledger.outbox.retention-days` (padrão 7) são apagados em lotes de 1.000 a cada hora.
 
@@ -250,11 +250,11 @@ A pasta `validacao/<data>/` (fora do Git) guarda `relatorio.md`, `resultado.json
 - `DocumentTest`, `JournalEntryTest`, `TransferTest`: CPF/CNPJ, partida dobrada, estorno, saldo de cliente nunca negativo.
 - `LedgerApplicationIT`: aplicação sobe contra PostgreSQL real, migrations aplicadas, readiness inclui o banco, 404 em `problem+json`.
 - `LedgerFlowIT`: depósito, transferência, estorno (e estorno repetido → 409), e o banco recusando `UPDATE` e lançamento desbalanceado feito direto no SQL.
-- `LimitWindowTest`, `TransferLimitsIT`: janelas do dia e da noite (20:00/06:00, virada da meia-noite, dia local ≠ dia UTC) com relógio controlável; 20 transferências simultâneas de R$ 600,00 com limite de R$ 5.000,00 → exatamente 8 passam; limites próprios e conta bloqueada.
+- `LimitWindowTest`, `TransferLimitsIT`: janelas do dia e da noite (20:00/06:00, virada da meia-noite, dia local ≠ dia UTC) com relógio controlável; 20 transferências simultâneas de R$ 600,00 com limite de R$ 5.000,00 → exatamente 8 passam; limites próprios e conta bloqueada; transferência que espera a trava na virada da meia-noite conta no dia em que chegou.
 - `StatementReconciliationIT`: 25 lançamentos em páginas de 10 → 10/10/5 sem repetição nem buraco e saldo após cada linha correto; cursor inválido → 400; lançamento forjado sem partidas → conciliação 409 e health `ledger` DOWN.
 - `MaterializedBalanceIT`: 1.000 lançamentos aleatórios (2 e 3 partidas, com recusas por saldo) → saldo materializado = soma das partidas em todas as contas e `version` = nº de partidas; `UPDATE`/`DELETE` direto em `account_balances` recusado; divergência forçada → conciliação acusa e health DOWN; conta de outro cliente travada por outra transação → 404 imediato, sem esperar a trava.
 - `DailyBalanceSnapshotIT`: fechamento pelo dia local de SP (23:30 entra no dia, 00:10 fica para o seguinte), rodar 2x não duplica, conta parada não ganha snapshot novo, e o extrato paginado bate linha a linha com o saldo recalculado do zero, inclusive na partida exata do snapshot.
-- `OutboxKafkaIT`: Kafka real via Testcontainers; 4 transferências confirmadas → exatamente 4 mensagens com `event-id` distintos, nenhuma para o replay nem para a recusada, outbox zerado. Evento de 1,2 MB vira venenoso em 3 tentativas sem impedir a transferência seguinte de sair; publicados há 8 dias são apagados e os de 6 dias ficam.
+- `OutboxKafkaIT`: Kafka real via Testcontainers; 4 transferências confirmadas → exatamente 4 mensagens com `event-id` distintos, nenhuma para o replay nem para a recusada, outbox zerado. Evento de 1,2 MB vira venenoso em 3 tentativas sem impedir a transferência seguinte de sair; publicados há 8 dias são apagados e os de 6 dias ficam. Com outra instância publicando, ou com a transferência presa em outra transação, o estorno espera e chega depois dela.
 - `TransferConcurrencyIT`: 50 saques simultâneos de R$ 1,00 numa conta com R$ 10,00 → exatamente 10 passam e o saldo termina em zero; 40 transferências cruzadas A↔B sem deadlock; 20 pedidos simultâneos com a mesma chave → uma transferência só.
 
 O CI roda os testes, valida os scripts (ShellCheck e PSScriptAnalyzer) e executa `./dev.sh` de verdade, como no PC: abre contas, deposita, transfere (e repete a mesma chave) por HTTP e lê o evento publicado no Kafka.

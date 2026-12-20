@@ -185,7 +185,9 @@ public class LedgerService {
         }
         apply(caller, transfer.toEntry(), locked -> {
             if (locked.get(from).type() == Account.Type.CUSTOMER) {
-                LimitsView view = limitsOf(from, transfer.id());
+                // A janela é a do instante gravado na transferência, não a do fim da espera pela trava: quem
+                // chegou às 23:59 e travou às 00:00 conta no dia em que será somado pelas próximas.
+                LimitsView view = limitsOf(from, transfer.id(), transfer.createdAt());
                 view.limits().ensureAllows(amount, view.usedToday(), view.usedTonight());
             }
         });
@@ -202,7 +204,7 @@ public class LedgerService {
     @Transactional(readOnly = true)
     public LimitsView limits(Caller caller, UUID accountId) {
         requireOwned(caller, accountId);
-        return limitsOf(accountId, null);
+        return limitsOf(accountId, null, clock.instant());
     }
 
     @Transactional
@@ -213,7 +215,7 @@ public class LedgerService {
             throw new LedgerRuleViolation(Code.INVALID_LIMITS, "limites valem só para contas de cliente");
         }
         limits.save(accountId, newLimits);
-        return limitsOf(accountId, null);
+        return limitsOf(accountId, null, clock.instant());
     }
 
     @Transactional
@@ -259,8 +261,8 @@ public class LedgerService {
         return accounts.lockInIdOrder(List.of(accountId)).stream().findFirst().orElseThrow(() -> accountNotFound(accountId));
     }
 
-    private LimitsView limitsOf(UUID accountId, UUID exceptTransfer) {
-        LimitWindow window = LimitWindow.at(clock.instant(), limitSettings.zone(),
+    private LimitsView limitsOf(UUID accountId, UUID exceptTransfer, Instant at) {
+        LimitWindow window = LimitWindow.at(at, limitSettings.zone(),
             limitSettings.nightStartsAt(), limitSettings.nightEndsAt());
         TransferLimits own = limits.find(accountId).orElse(null);
         Money usedToday = limits.outgoingSince(accountId, window.dayStart(), exceptTransfer);
