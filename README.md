@@ -49,7 +49,7 @@ Toda rota `/v1/**` exige uma chave de API: `Authorization: Bearer lg_…`. Cada 
 - Em produção, a primeira chave sai de um comando no servidor, que cria o cliente, mostra a chave admin e encerra. Para um cliente que já existe, ele emite outra chave admin (útil se a única foi perdida):
 
   ```bash
-  docker compose run --rm app --ledger.issue-admin-key.client="Banco Exemplo"
+  docker compose run --rm app --issue-admin-key="Banco Exemplo"
   ```
 - Escopo **admin** libera o que é de backoffice: chaves de API, lançamento manual e estorno (`/v1/entries`, inclusive depósito/saque pela conta de sistema), `PUT /limits`, `block`/`unblock` e `/v1/reconciliation`. Sem ele: **403** `scope_required`. Entre contas de cliente, dinheiro só se move por `/v1/transfers`, onde valem limites e idempotência.
 - `/actuator/health`, o contrato OpenAPI (`/v3/api-docs`) e a Swagger UI (`/swagger-ui.html`) são públicos; na Swagger UI, use **Authorize** com a chave.

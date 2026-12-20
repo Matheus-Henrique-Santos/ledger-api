@@ -65,11 +65,20 @@ class JdbcApiClientRepository implements ApiClientRepository {
     }
 
     @Override
-    public List<UUID> activeClientsNamed(String name) {
-        return jdbc.sql("SELECT id FROM api_clients WHERE name = :name AND active")
+    public List<NamedClient> clientsNamed(String name) {
+        return jdbc.sql("SELECT id, active FROM api_clients WHERE name = :name")
             .param("name", name)
-            .query(UUID.class)
+            .query((rs, row) -> new NamedClient(rs.getObject("id", UUID.class), rs.getBoolean("active")))
             .list();
+    }
+
+    @Override
+    public void lockName(String name) {
+        // pg_advisory_xact_lock devolve void: o CASE entrega um valor que o driver sabe ler.
+        jdbc.sql("SELECT CASE WHEN pg_advisory_xact_lock(hashtext('api_clients'), hashtext(:name)) IS NULL THEN 0 ELSE 1 END")
+            .param("name", name)
+            .query(Integer.class)
+            .single();
     }
 
     @Override

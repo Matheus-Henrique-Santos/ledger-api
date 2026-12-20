@@ -1,6 +1,7 @@
 package com.matheushenrique.ledger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.jayway.jsonpath.JsonPath;
 import com.matheushenrique.ledger.application.ApiClientService;
@@ -8,7 +9,15 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.BeforeEach;
@@ -229,7 +238,7 @@ class ApiSecurityIT {
         assertThat(call(next, "DELETE", "/v1/api-keys/" + own, null).statusCode()).isEqualTo(204);
         assertThat(call(bankA, "GET", "/v1/api-keys", null).statusCode()).isEqualTo(401);
         assertThat(call(bankA, "POST", "/v1/api-keys", "{\"name\":\" \"}").statusCode()).isEqualTo(401);
-        assertThat(call(next, "POST", "/v1/api-keys", "{\"name\":\" \"}").statusCode()).isEqualTo(400);
+        assertThat(call(next, "POST", "/v1/api-keys", "{\"name\":\"\u2003\"}").statusCode()).isEqualTo(400);
     }
 
     @Test
@@ -244,6 +253,20 @@ class ApiSecurityIT {
         jdbc.sql("UPDATE api_clients SET active = false WHERE id = ?").param(first.caller().clientId()).update();
         assertThat(call(second.apiKey(), "GET", "/v1/accounts/" + ana, null).statusCode())
             .as("cliente desligado derruba todas as chaves").isEqualTo(401);
+        assertThatThrownBy(() -> clients.issueAdminKeyFor("Banco do Comando"))
+            .as("não cria outro cliente com o mesmo nome").isInstanceOf(IllegalStateException.class).hasMessageContaining("desligado");
+    }
+
+    @Test
+    void simultaneousServerCommandsCreateOneClient() throws Exception {
+        try (ExecutorService pool = Executors.newFixedThreadPool(6)) {
+            List<Callable<UUID>> tasks = Collections.nCopies(6, () -> clients.issueAdminKeyFor("Banco Simultâneo").caller().clientId());
+            Set<UUID> ids = new HashSet<>();
+            for (Future<UUID> future : pool.invokeAll(tasks)) {
+                ids.add(future.get());
+            }
+            assertThat(ids).hasSize(1);
+        }
     }
 
     @Test

@@ -29,7 +29,13 @@ import org.springframework.web.bind.annotation.RestController;
 class ApiKeyController {
 
     /** Sem "admin" a chave nasce comum: o escopo maior precisa ser pedido. */
-    record IssueKeyRequest(@NotBlank @Size(max = 80) String name, Boolean admin) {}
+    record IssueKeyRequest(@NotBlank @Size(max = 80) String name, Boolean admin) {
+
+        /** Apara antes da validação: @NotBlank não conhece todos os espaços do Unicode. */
+        IssueKeyRequest {
+            name = name == null ? null : name.strip();
+        }
+    }
 
     record IssuedKeyResponse(UUID id, String name, boolean admin, Instant createdAt, String apiKey) {}
 
@@ -52,7 +58,7 @@ class ApiKeyController {
     @PostMapping
     @ApiResponse(responseCode = "201", description = "Chave emitida; `apiKey` só aparece nesta resposta")
     ResponseEntity<IssuedKeyResponse> issue(@AuthenticationPrincipal Caller caller, @Valid @RequestBody IssueKeyRequest request) {
-        ApiClientService.IssuedKey issued = clients.issueKey(caller, request.name().strip(), Boolean.TRUE.equals(request.admin()));
+        ApiClientService.IssuedKey issued = clients.issueKey(caller, request.name(), Boolean.TRUE.equals(request.admin()));
         ApiKey key = issued.key();
         return ResponseEntity.created(URI.create("/v1/api-keys/" + key.id()))
             .body(new IssuedKeyResponse(key.id(), key.name(), key.admin(), key.createdAt(), issued.apiKey()));

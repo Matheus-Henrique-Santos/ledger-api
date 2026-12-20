@@ -17,7 +17,13 @@ public interface ApiClientRepository {
     /** Cliente ativo dono da chave não revogada, se houver. */
     Optional<Caller> findActiveByKeyHash(String keyHash);
 
-    List<UUID> activeClientsNamed(String name);
+    /** Clientes com este nome, inclusive os desligados. */
+    List<NamedClient> clientsNamed(String name);
+
+    /** Serializa, até o fim da transação, quem procura ou cria um cliente com este nome. */
+    void lockName(String name);
+
+    record NamedClient(UUID id, boolean active) {}
 
     /** Trava o cliente até o fim da transação: serializa mudanças nas chaves dele. */
     void lockClient(UUID clientId);

@@ -62,15 +62,23 @@ public class ApiClientService {
      */
     @Transactional
     public Issued issueAdminKeyFor(String clientName) {
-        List<UUID> found = clients.activeClientsNamed(clientName);
-        if (found.size() > 1) {
-            throw new IllegalStateException("há " + found.size() + " clientes ativos chamados \"" + clientName + "\"");
+        if (clientName.isBlank() || clientName.length() > 80) {
+            throw new IllegalArgumentException("o nome do cliente deve ter de 1 a 80 caracteres");
         }
+        clients.lockName(clientName);
+        List<ApiClientRepository.NamedClient> found = clients.clientsNamed(clientName);
         if (found.isEmpty()) {
             return register(clientName, true);
         }
-        IssuedKey issued = insertKey(found.getFirst(), "emitida no servidor", true);
-        return new Issued(new Caller(found.getFirst(), clientName, true), issued.apiKey());
+        if (found.size() > 1) {
+            throw new IllegalStateException("há " + found.size() + " clientes chamados \"" + clientName + "\"");
+        }
+        ApiClientRepository.NamedClient client = found.getFirst();
+        if (!client.active()) {
+            throw new IllegalStateException("o cliente \"" + clientName + "\" está desligado; religue-o antes de emitir uma chave");
+        }
+        IssuedKey issued = insertKey(client.id(), "emitida no servidor", true);
+        return new Issued(new Caller(client.id(), clientName, true), issued.apiKey());
     }
 
     /** Nova chave para o próprio cliente da chamada. */
