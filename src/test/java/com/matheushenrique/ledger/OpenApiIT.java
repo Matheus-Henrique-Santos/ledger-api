@@ -36,7 +36,7 @@ class OpenApiIT {
         assertThat(docs.body())
             .contains("\"openapi\":\"3.1")
             .contains("/v1/accounts", "/v1/accounts/{id}/statement", "/v1/transfers", "/v1/entries/{id}/reversal",
-                "/v1/reconciliation")
+                "/v1/reconciliation", "/v1/api-keys")
             .contains("\"scheme\":\"bearer\"")
             .contains("\"201\"", "\"application/problem+json\"", "#/components/schemas/Problem", "Idempotency-Key")
             .doesNotContain("lg_dev_matheus");

@@ -92,6 +92,17 @@ jobs:
             --topic ledger.transfers --from-beginning --max-messages 1 --timeout-ms 30000 | tee evento.json
           grep -q "$transfer" evento.json
           curl -fsS localhost:8060/v1/reconciliation -H "$auth" | jq -e .consistent
+      - name: Primeira chave de produção pelo comando do servidor
+        run: |
+          set -euo pipefail
+          # Fora do profile dev e sem seed, como em produção; a aplicação no ar continua atendendo.
+          emitir() { SPRING_PROFILES_ACTIVE=prod DEV_SEED=false docker compose run --rm -T app --ledger.issue-admin-key.client="Banco Exemplo" | tee /dev/stderr | grep -oE 'lg_[A-Za-z0-9_-]{43}$'; }
+          admin=$(emitir)
+          app=$(curl -fsS localhost:8060/v1/api-keys -H "Authorization: Bearer $admin" -H 'Content-Type: application/json' -d '{"name":"app"}' | jq -r .apiKey)
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8060/v1/reconciliation -H "Authorization: Bearer $admin")" = 200
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8060/v1/reconciliation -H "Authorization: Bearer $app")" = 403
+          outra=$(emitir)
+          curl -fsS localhost:8060/v1/api-keys -H "Authorization: Bearer $outra" | jq -e '.keys | length == 3'
       - name: dev.sh validate e dev.ps1 Validate na mesma stack
         run: |
           set -o pipefail

@@ -38,8 +38,12 @@ class DevKeyOutsideDevIT {
     @Test
     void devKeyRestoredFromADevDatabaseIsRejected() throws Exception {
         // Banco restaurado de desenvolvimento: a chave existe, ativa e admin.
-        jdbc.sql("INSERT INTO api_clients (id, name, key_hash, admin, active, created_at) VALUES (?, 'Matheus', ?, true, true, now())")
-            .params(UUID.randomUUID(), sha256(DEV_KEY))
+        UUID clientId = UUID.randomUUID();
+        jdbc.sql("INSERT INTO api_clients (id, name, active, created_at) VALUES (?, 'Matheus', true, now())")
+            .param(clientId)
+            .update();
+        jdbc.sql("INSERT INTO api_keys (id, client_id, name, key_hash, admin, created_at) VALUES (?, ?, 'principal', ?, true, now())")
+            .params(UUID.randomUUID(), clientId, sha256(DEV_KEY))
             .update();
 
         assertThat(clients.authenticate(DEV_KEY)).isEmpty();
