@@ -40,8 +40,15 @@ public record JournalEntry(UUID id, String description, List<Posting> postings, 
         return new JournalEntry(id, description.strip(), postings, null, now);
     }
 
-    /** Estorno: mesmas contas e valores com débito e crédito trocados. */
+    /**
+     * Estorno: mesmas contas e valores com débito e crédito trocados. Um estorno não é estornável: desfazê-lo
+     * refaria a movimentação sem passar pelos limites da transferência. Para refazer, lance ou transfira de novo.
+     */
     public JournalEntry reversal(UUID reversalId, Instant now) {
+        if (reversalOf != null) {
+            throw new LedgerRuleViolation(Code.NOT_REVERSIBLE,
+                "lançamento " + id + " já é um estorno; para refazer a movimentação, faça uma nova");
+        }
         String text = "Estorno: " + description;
         return new JournalEntry(reversalId, text.length() > 200 ? text.substring(0, 200) : text,
             postings.stream().map(Posting::inverted).toList(), id, now);

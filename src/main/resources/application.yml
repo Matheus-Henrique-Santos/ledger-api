@@ -12,6 +12,10 @@ spring:
   threads:
     virtual:
       enabled: true
+  jackson:
+    deserialization:
+      # Centavos são inteiros: 19.99 é recusado (400) em vez de virar 19 em silêncio.
+      accept-float-as-int: false
   mvc:
     problemdetails:
       enabled: true
@@ -35,6 +39,8 @@ management:
         include: health,info
   endpoint:
     health:
+      # Mostra o status de cada componente (db, ledger…) sem os detalhes.
+      show-components: always
       probes:
         enabled: true
       group:

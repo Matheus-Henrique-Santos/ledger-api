@@ -16,6 +16,8 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -26,6 +28,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -35,6 +38,7 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
+import org.springframework.jdbc.core.simple.JdbcClient;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Import({PostgresContainerConfig.class, TransferLimitsIT.ClockConfig.class})
@@ -74,6 +78,12 @@ class TransferLimitsIT {
 
     @Autowired
     MutableClock clock;
+
+    @Autowired
+    DataSource dataSource;
+
+    @Autowired
+    JdbcClient jdbc;
 
     @Value("${local.server.port}")
     int port;
@@ -159,6 +169,33 @@ class TransferLimitsIT {
         assertThat(view.usedTonight()).isEqualTo(Money.ofCents(100_000));
         // 08/12 00:00Z ainda é 07/12 21:00 em São Paulo: o dia local soma a tarde e a noite
         assertThat(view.usedToday()).isEqualTo(Money.ofCents(400_000));
+    }
+
+    @Test
+    void transferThatWaitsForTheLockAcrossMidnightStillCountsOnItsOwnDay() throws Exception {
+        UUID ana = funded("52998224725", 1_000_000);
+        UUID bia = funded("11222333000181", 1);
+        ledger.transfer(caller, key(), ana, bia, Money.ofCents(500_000), "Limite do dia inteiro");
+
+        clock.set(Instant.parse("2026-12-08T02:59:59Z")); // 23:59:59 em São Paulo
+        try (ExecutorService pool = Executors.newSingleThreadExecutor(); Connection other = dataSource.getConnection()) {
+            other.setAutoCommit(false);
+            try (PreparedStatement lock = other.prepareStatement("SELECT 1 FROM accounts WHERE id = ? FOR UPDATE")) {
+                lock.setObject(1, ana);
+                lock.execute();
+            }
+            Future<?> waiting = pool.submit(() -> ledger.transfer(caller, key(), ana, bia, Money.ofCents(100_000), "Virada"));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+            while (jdbc.sql("SELECT count(*) FROM pg_locks WHERE NOT granted").query(Long.class).single() == 0) {
+                assertThat(System.nanoTime()).as("a transferência deveria esperar a trava").isLessThan(deadline);
+                Thread.sleep(20);
+            }
+            clock.set(Instant.parse("2026-12-08T03:00:01Z")); // 00:00:01 do dia seguinte
+            other.rollback();
+
+            assertThatThrownBy(waiting::get).satisfies(t -> assertThat(codeOf(t.getCause())).isEqualTo(Code.LIMIT_EXCEEDED));
+        }
+        ledger.transfer(caller, key(), ana, bia, Money.ofCents(100_000), "Pedida já no dia seguinte");
     }
 
     @Test

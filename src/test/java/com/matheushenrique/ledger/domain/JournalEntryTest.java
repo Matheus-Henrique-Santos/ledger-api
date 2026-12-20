@@ -84,4 +84,16 @@ class JournalEntryTest {
         assertThatThrownBy(() -> blocked.ensureCanMove(Money.ofCents(100), Money.ofCents(10)))
             .satisfies(t -> assertThat(codeOf(t)).isEqualTo(Code.ACCOUNT_BLOCKED));
     }
+
+    @Test
+    void aReversalCannotBeReversed() {
+        JournalEntry original = JournalEntry.post(UUID.randomUUID(), "Depósito", List.of(
+            Posting.debit(UUID.randomUUID(), Money.ofCents(500)), Posting.credit(UUID.randomUUID(), Money.ofCents(500))), NOW);
+        JournalEntry reversal = original.reversal(UUID.randomUUID(), NOW);
+
+        assertThatThrownBy(() -> reversal.reversal(UUID.randomUUID(), NOW))
+            .isInstanceOf(LedgerRuleViolation.class)
+            .extracting(e -> ((LedgerRuleViolation) e).code())
+            .isEqualTo(LedgerRuleViolation.Code.NOT_REVERSIBLE);
+    }
 }

@@ -7,6 +7,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.BeforeEach;
@@ -199,6 +200,62 @@ class ApiSecurityIT {
         HttpResponse<String> badId = call(bankA, "GET", "/v1/accounts/nao-e-uuid", null);
         assertThat(badId.statusCode()).isEqualTo(400);
         assertThat(badId.body()).contains("\"code\":\"invalid_parameter\"");
+    }
+
+    @Test
+    void fractionalCentsAreRefusedInsteadOfTruncated() throws Exception {
+        String ana = openAccount(bankA, "52998224725");
+        String bia = openAccount(bankA, "11222333000181");
+        assertThat(deposit(bankA, ana, 1_000).statusCode()).isEqualTo(201);
+
+        HttpResponse<String> transfer = call(bankA, "POST", "/v1/transfers",
+            transferBody(ana, bia, 19).replace("\"amountCents\":19", "\"amountCents\":19.99"), "fracionado-0001");
+        HttpResponse<String> entry = call(bankA, "POST", "/v1/entries", """
+            {"description":"Depósito","postings":[
+              {"accountId":"%s","direction":"DEBIT","amountCents":25.5},
+              {"accountId":"%s","direction":"CREDIT","amountCents":25.5}]}
+            """.formatted(SETTLEMENT, ana));
+        HttpResponse<String> limits = call(bankA, "PUT", "/v1/accounts/" + ana + "/limits",
+            "{\"dailyCents\":1000.5,\"nightlyCents\":500}");
+
+        for (HttpResponse<String> response : List.of(transfer, entry, limits)) {
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(400);
+            assertThat(response.body()).contains("\"code\":\"malformed_body\"");
+        }
+        assertThat(call(bankA, "GET", "/v1/accounts/" + ana, null).body()).contains("\"balanceCents\":1000");
+    }
+
+    @Test
+    void nullCharacterInTextIsABadRequestNotAConflict() throws Exception {
+        HttpResponse<String> response = call(bankA, "POST", "/v1/accounts",
+            "{\"holderName\":\"Ana" + "\\" + "u0000\",\"document\":\"52998224725\"}");
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(400);
+        assertThat(response.body()).contains("\"code\":\"malformed_body\"");
+    }
+
+    @Test
+    void accountOpensWithALetteredCnpj() throws Exception {
+        String conta = openAccount(bankA, "12.abc.345/01de-35");
+        assertThat(call(bankA, "GET", "/v1/accounts/" + conta, null).body()).contains("\"document\":\"12ABC34501DE35\"");
+    }
+
+    @Test
+    void undoingAReversalIsRefusedSoTheTransferLimitStays() throws Exception {
+        String ana = openAccount(bankA, "52998224725");
+        String entry = idOf(deposit(bankA, ana, 1_000));
+        HttpResponse<String> reversal = call(bankA, "POST", "/v1/entries/" + entry + "/reversal", null);
+        assertThat(reversal.statusCode()).as(reversal.body()).isEqualTo(201);
+
+        HttpResponse<String> again = call(bankA, "POST", "/v1/entries/" + idOf(reversal) + "/reversal", null);
+        assertThat(again.statusCode()).as(again.body()).isEqualTo(422);
+        assertThat(again.body()).contains("\"code\":\"not_reversible\"");
+        assertThat(call(bankA, "GET", "/v1/accounts/" + ana, null).body()).contains("\"balanceCents\":0");
+    }
+
+    @Test
+    void healthShowsTheReconciliationComponent() throws Exception {
+        assertThat(call(null, "GET", "/actuator/health", null).body())
+            .contains("\"ledger\":{\"status\":").doesNotContain("postingsTotalCents");
     }
 
     @Test

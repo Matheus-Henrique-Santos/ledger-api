@@ -12,6 +12,7 @@ public final class LedgerRuleViolation extends RuntimeException {
         ACCOUNT_NOT_FOUND,
         ENTRY_NOT_FOUND,
         ALREADY_REVERSED,
+        NOT_REVERSIBLE,
         TRANSFER_NOT_FOUND,
         INVALID_IDEMPOTENCY_KEY,
         IDEMPOTENCY_KEY_REUSED,

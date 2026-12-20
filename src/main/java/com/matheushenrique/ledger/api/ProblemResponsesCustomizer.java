@@ -26,7 +26,7 @@ class ProblemResponsesCustomizer implements OpenApiCustomizer {
         "404", "account_not_found, entry_not_found, transfer_not_found (inclui recurso de outro cliente)",
         "409", "already_reversed ou conflict (corrida que bateu numa constraint do banco)",
         "422", "Regra de negócio: insufficient_funds, limit_exceeded, invalid_limits, unbalanced_entry, invalid_posting, "
-            + "invalid_document, account_blocked, idempotency_key_reused, amount_too_large");
+            + "invalid_document, account_blocked, idempotency_key_reused, not_reversible, amount_too_large");
 
     @Override
     public void customise(OpenAPI openApi) {
