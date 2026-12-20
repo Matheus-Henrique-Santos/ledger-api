@@ -21,7 +21,9 @@ public final class LedgerRuleViolation extends RuntimeException {
         INVALID_CURSOR,
         INVALID_LIMIT,
         AMOUNT_TOO_LARGE,
-        SCOPE_REQUIRED
+        SCOPE_REQUIRED,
+        API_KEY_NOT_FOUND,
+        LAST_ADMIN_KEY
     }
 
     private static final long serialVersionUID = 1L;

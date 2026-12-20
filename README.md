@@ -44,8 +44,14 @@ Sistemas de conta digital erram sempre nos mesmos lugares: dinheiro em `double`,
 
 Toda rota `/v1/**` exige uma chave de API: `Authorization: Bearer lg_…`. Cada cliente (um banco, uma fintech, um app) só enxerga as próprias contas: conta, lançamento ou transferência de outro cliente responde **404**, como se não existisse. A `Idempotency-Key` é única **por cliente**: dois clientes podem usar a mesma chave sem colidir.
 
-- Só o hash SHA-256 da chave fica no banco (`api_clients`); a chave em claro não é recuperável.
-- Escopo **admin** libera o que é de backoffice: lançamento manual e estorno (`/v1/entries`, inclusive depósito/saque pela conta de sistema), `PUT /limits`, `block`/`unblock` e `/v1/reconciliation`. Sem ele: **403** `scope_required`. Entre contas de cliente, dinheiro só se move por `/v1/transfers`, onde valem limites e idempotência.
+- Um cliente pode ter várias chaves, todas sobre as mesmas contas: o backoffice usa uma **admin** para depositar e o aplicativo, uma comum para abrir contas e transferir. `POST /v1/api-keys` emite, `GET` lista e `DELETE` revoga na hora.
+- Só o hash SHA-256 da chave fica no banco (`api_keys`); a chave em claro aparece uma vez, na emissão.
+- Em produção, a primeira chave sai de um comando no servidor, que cria o cliente, mostra a chave admin e encerra. Para um cliente que já existe, ele emite outra chave admin (útil se a única foi perdida):
+
+  ```bash
+  docker compose run --rm app --issue-admin-key="Banco Exemplo"
+  ```
+- Escopo **admin** libera o que é de backoffice: chaves de API, lançamento manual e estorno (`/v1/entries`, inclusive depósito/saque pela conta de sistema), `PUT /limits`, `block`/`unblock` e `/v1/reconciliation`. Sem ele: **403** `scope_required`. Entre contas de cliente, dinheiro só se move por `/v1/transfers`, onde valem limites e idempotência.
 - `/actuator/health`, o contrato OpenAPI (`/v3/api-docs`) e a Swagger UI (`/swagger-ui.html`) são públicos; na Swagger UI, use **Authorize** com a chave.
 - No ambiente local o compose liga `DEV_SEED=true` e cria o cliente **Matheus** (admin) com a chave `lg_dev_matheus_123`, impressa pelo `dev.sh`/`dev.ps1`. Em produção `DEV_SEED` fica desligado (padrão) e nada é criado. A chave só vale com o profile `dev` (`SPRING_PROFILES_ACTIVE=dev`, também ligado pelo compose): fora dele qualquer chave `lg_dev_…` responde 401 mesmo que exista no banco, e `DEV_SEED=true` sem o profile impede a aplicação de subir.
 
@@ -63,6 +69,9 @@ Toda rota `/v1/**` exige uma chave de API: `Authorization: Bearer lg_…`. Cada 
 | `POST` | `/v1/entries` | Lançamento manual em partida dobrada (2+ partidas que fecham em zero) — admin; aceita `Idempotency-Key` |
 | `GET` | `/v1/entries/{id}` | Consulta um lançamento |
 | `POST` | `/v1/entries/{id}/reversal` | Estorna um lançamento (uma vez só; um estorno não pode ser estornado) — admin; estorno de transferência devolve o uso do limite do dia |
+| `POST` | `/v1/api-keys` | Emite uma chave para o próprio cliente (`name`, `admin` opcional, padrão `false`); `apiKey` só aparece nesta resposta — admin |
+| `GET` | `/v1/api-keys` | Chaves do cliente, inclusive as revogadas, sem o valor — admin |
+| `DELETE` | `/v1/api-keys/{id}` | Revoga a chave na hora; a única admin ativa não pode ser revogada — admin |
 
 A conta `00000000-0000-0000-0000-000000000001` é a **Liquidação** (conta de sistema): é a contrapartida de depósitos e pode ficar negativa.
 
@@ -108,12 +117,12 @@ Erros seguem a RFC 9457 (`application/problem+json`) com um `code` estável, tam
 
 | HTTP | `code` |
 |---|---|
-| 401 | `unauthorized` (sem chave ou chave inválida/inativa) |
+| 401 | `unauthorized` (sem chave, ou chave inválida, inativa ou revogada) |
 | 403 | `scope_required` (operação de backoffice sem escopo admin) |
 | 400 | `validation_failed` (com `errors[]` por campo), `malformed_body`, `missing_header`, `invalid_parameter`, `invalid_idempotency_key` (8 a 64 caracteres: letras, números, `. _ : -`), `invalid_cursor`, `invalid_limit` (`limit` do extrato fora de 1–100); valores acima de R$ 1 trilhão por lançamento caem em `validation_failed` |
-| 404 | `account_not_found`, `entry_not_found`, `transfer_not_found` |
+| 404 | `account_not_found`, `entry_not_found`, `transfer_not_found`, `api_key_not_found` |
 | 409 | `already_reversed`, `conflict` (corrida que bateu numa constraint do banco; consulte e tente de novo) |
-| 422 | `insufficient_funds`, `limit_exceeded`, `invalid_limits`, `unbalanced_entry`, `invalid_posting`, `invalid_document`, `account_blocked`, `idempotency_key_reused`, `not_reversible` (o lançamento já é um estorno), `amount_too_large` (soma de centavos que estouraria o limite) |
+| 422 | `insufficient_funds`, `limit_exceeded`, `invalid_limits`, `unbalanced_entry`, `invalid_posting`, `invalid_document`, `account_blocked`, `idempotency_key_reused`, `not_reversible` (o lançamento já é um estorno), `amount_too_large` (soma de centavos que estouraria o limite), `last_admin_key` (única chave admin ativa) |
 
 ### Limites e Pix noturno
 

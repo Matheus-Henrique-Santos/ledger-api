@@ -1,13 +1,23 @@
 package com.matheushenrique.ledger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.jayway.jsonpath.JsonPath;
 import com.matheushenrique.ledger.application.ApiClientService;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.BeforeEach;
@@ -164,6 +174,99 @@ class ApiSecurityIT {
         assertThat(mint.body()).contains("\"code\":\"scope_required\"");
 
         assertThat(call(bankA, "GET", "/v1/reconciliation", null).statusCode()).isEqualTo(200);
+    }
+
+    private static String field(HttpResponse<String> response, String name) {
+        return JsonPath.read(response.body(), "$." + name);
+    }
+
+    /** O caso que faltava: o backoffice deposita com a admin e o app transfere com a comum, nas mesmas contas. */
+    @Test
+    void oneClientUsesAnAdminKeyForDepositsAndACommonKeyForTransfers() throws Exception {
+        HttpResponse<String> issued = call(bankA, "POST", "/v1/api-keys", "{\"name\":\"app\"}");
+        assertThat(issued.statusCode()).as(issued.body()).isEqualTo(201);
+        assertThat(issued.body()).contains("\"admin\":false");
+        assertThat(issued.headers().firstValue("Cache-Control")).hasValueSatisfying(v -> assertThat(v).contains("no-store"));
+        String app = field(issued, "apiKey");
+
+        String ana = openAccount(app, "52998224725");
+        String bia = openAccount(app, "11222333000181");
+        assertThat(deposit(app, ana, 1_000).statusCode()).as("a comum não cria dinheiro").isEqualTo(403);
+        assertThat(deposit(bankA, ana, 1_000).statusCode()).as("a admin enxerga a conta aberta pela comum").isEqualTo(201);
+        HttpResponse<String> transfer = call(app, "POST", "/v1/transfers", transferBody(ana, bia, 400), "duas-chaves-0001");
+        assertThat(transfer.statusCode()).as(transfer.body()).isEqualTo(201);
+        HttpResponse<String> replay = call(bankA, "POST", "/v1/transfers", transferBody(ana, bia, 400), "duas-chaves-0001");
+        assertThat(replay.statusCode()).as("Idempotency-Key é por cliente, não por chave").isEqualTo(200);
+        assertThat(call(app, "POST", "/v1/api-keys", "{\"name\":\"outra\",\"admin\":true}").statusCode())
+            .as("a comum não emite chave admin").isEqualTo(403);
+        assertThat(call(app, "GET", "/v1/api-keys", null).statusCode()).isEqualTo(403);
+    }
+
+    @Test
+    void revokedKeyStopsWorkingAndTheListNeverShowsTheValue() throws Exception {
+        HttpResponse<String> issued = call(bankA, "POST", "/v1/api-keys", "{\"name\":\"app\",\"admin\":false}");
+        String app = field(issued, "apiKey");
+        String id = field(issued, "id");
+        String ana = openAccount(app, "52998224725");
+
+        String otherAdmin = clients.register("Banco D", true).apiKey();
+        HttpResponse<String> foreign = call(otherAdmin, "DELETE", "/v1/api-keys/" + id, null);
+        assertThat(foreign.statusCode()).as("chave de outro cliente").isEqualTo(404);
+        assertThat(foreign.body()).contains("\"code\":\"api_key_not_found\"");
+
+        assertThat(call(bankA, "DELETE", "/v1/api-keys/" + id, null).statusCode()).isEqualTo(204);
+        assertThat(call(bankA, "DELETE", "/v1/api-keys/" + id, null).statusCode()).as("repetir não é erro").isEqualTo(204);
+        assertThat(call(app, "GET", "/v1/accounts/" + ana, null).statusCode()).isEqualTo(401);
+        assertThat(call(bankA, "GET", "/v1/accounts/" + ana, null).statusCode()).as("as contas ficam").isEqualTo(200);
+
+        HttpResponse<String> list = call(bankA, "GET", "/v1/api-keys", null);
+        List<String> names = JsonPath.read(list.body(), "$.keys[*].name");
+        assertThat(names).containsExactly("principal", "app");
+        assertThat(list.body()).doesNotContain(app).doesNotContain(bankA).doesNotContain("apiKey").doesNotContain("hash");
+        String revokedAt = JsonPath.read(list.body(), "$.keys[1].revokedAt");
+        assertThat(revokedAt).isNotNull();
+    }
+
+    @Test
+    void lastAdminKeyCannotBeRevokedUntilAnotherOneExists() throws Exception {
+        String own = JsonPath.read(call(bankA, "GET", "/v1/api-keys", null).body(), "$.keys[0].id");
+        HttpResponse<String> refused = call(bankA, "DELETE", "/v1/api-keys/" + own, null);
+        assertThat(refused.statusCode()).as(refused.body()).isEqualTo(422);
+        assertThat(refused.body()).contains("\"code\":\"last_admin_key\"");
+
+        String next = field(call(bankA, "POST", "/v1/api-keys", "{\"name\":\"rotação\",\"admin\":true}"), "apiKey");
+        assertThat(call(next, "DELETE", "/v1/api-keys/" + own, null).statusCode()).isEqualTo(204);
+        assertThat(call(bankA, "GET", "/v1/api-keys", null).statusCode()).isEqualTo(401);
+        assertThat(call(bankA, "POST", "/v1/api-keys", "{\"name\":\" \"}").statusCode()).isEqualTo(401);
+        assertThat(call(next, "POST", "/v1/api-keys", "{\"name\":\"\u2003\"}").statusCode()).isEqualTo(400);
+    }
+
+    @Test
+    void serverCommandCreatesTheClientOnceAndRecoversALostAdminKey() throws Exception {
+        ApiClientService.Issued first = clients.issueAdminKeyFor("Banco do Comando");
+        ApiClientService.Issued second = clients.issueAdminKeyFor("Banco do Comando");
+        assertThat(second.caller().clientId()).isEqualTo(first.caller().clientId());
+        assertThat(second.apiKey()).isNotEqualTo(first.apiKey());
+        String ana = openAccount(first.apiKey(), "52998224725");
+        assertThat(deposit(second.apiKey(), ana, 100).statusCode()).isEqualTo(201);
+
+        jdbc.sql("UPDATE api_clients SET active = false WHERE id = ?").param(first.caller().clientId()).update();
+        assertThat(call(second.apiKey(), "GET", "/v1/accounts/" + ana, null).statusCode())
+            .as("cliente desligado derruba todas as chaves").isEqualTo(401);
+        assertThatThrownBy(() -> clients.issueAdminKeyFor("Banco do Comando"))
+            .as("não cria outro cliente com o mesmo nome").isInstanceOf(IllegalStateException.class).hasMessageContaining("desligado");
+    }
+
+    @Test
+    void simultaneousServerCommandsCreateOneClient() throws Exception {
+        try (ExecutorService pool = Executors.newFixedThreadPool(6)) {
+            List<Callable<UUID>> tasks = Collections.nCopies(6, () -> clients.issueAdminKeyFor("Banco Simultâneo").caller().clientId());
+            Set<UUID> ids = new HashSet<>();
+            for (Future<UUID> future : pool.invokeAll(tasks)) {
+                ids.add(future.get());
+            }
+            assertThat(ids).hasSize(1);
+        }
     }
 
     @Test

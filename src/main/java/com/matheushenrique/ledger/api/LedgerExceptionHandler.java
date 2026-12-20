@@ -70,12 +70,13 @@ class LedgerExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler(LedgerRuleViolation.class)
     ProblemDetail ruleViolated(LedgerRuleViolation violation) {
         HttpStatus status = switch (violation.code()) {
-            case ACCOUNT_NOT_FOUND, ENTRY_NOT_FOUND, TRANSFER_NOT_FOUND -> HttpStatus.NOT_FOUND;
+            case ACCOUNT_NOT_FOUND, ENTRY_NOT_FOUND, TRANSFER_NOT_FOUND, API_KEY_NOT_FOUND -> HttpStatus.NOT_FOUND;
             case ALREADY_REVERSED -> HttpStatus.CONFLICT;
             case INVALID_IDEMPOTENCY_KEY, INVALID_CURSOR, INVALID_LIMIT -> HttpStatus.BAD_REQUEST;
             case SCOPE_REQUIRED -> HttpStatus.FORBIDDEN;
             case INVALID_DOCUMENT, INVALID_POSTING, UNBALANCED_ENTRY, INSUFFICIENT_FUNDS, ACCOUNT_BLOCKED,
-                 IDEMPOTENCY_KEY_REUSED, LIMIT_EXCEEDED, INVALID_LIMITS, AMOUNT_TOO_LARGE, NOT_REVERSIBLE -> HttpStatus.UNPROCESSABLE_CONTENT;
+                 IDEMPOTENCY_KEY_REUSED, LIMIT_EXCEEDED, INVALID_LIMITS, AMOUNT_TOO_LARGE, NOT_REVERSIBLE,
+                 LAST_ADMIN_KEY -> HttpStatus.UNPROCESSABLE_CONTENT;
         };
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, violation.getMessage());
         problem.setTitle(violation.code().name().toLowerCase(Locale.ROOT).replace('_', ' '));
