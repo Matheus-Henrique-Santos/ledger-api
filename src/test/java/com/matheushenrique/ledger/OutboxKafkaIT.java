@@ -10,6 +10,8 @@ import com.matheushenrique.ledger.domain.LedgerRuleViolation;
 import com.matheushenrique.ledger.domain.Money;
 import com.matheushenrique.ledger.domain.Posting;
 import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -17,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import javax.sql.DataSource;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
@@ -71,6 +74,9 @@ class OutboxKafkaIT {
     @Autowired
     JdbcClient jdbc;
 
+    @Autowired
+    DataSource dataSource;
+
     @Test
     void everyCommittedTransferIsPublishedOnceAndNothingElse() {
         UUID ana = ledger.openCustomerAccount(caller, "Ana", "52998224725").id();
@@ -123,6 +129,56 @@ class OutboxKafkaIT {
                 .query(Long.class).single();
         } while (pending > 0 && System.nanoTime() < deadline);
         assertThat(pending).as("eventos ainda pendentes no outbox").isZero();
+    }
+
+    @Test
+    void reversalNeverReachesTheTopicBeforeItsTransfer() throws Exception {
+        UUID ana = ledger.openCustomerAccount(caller, "Ana", "52998224725").id();
+        UUID bia = ledger.openCustomerAccount(caller, "Bia", "11222333000181").id();
+        ledger.post(caller, "Depósito", List.of(Posting.debit(SETTLEMENT, Money.ofCents(500)), Posting.credit(ana, Money.ofCents(500))));
+
+        try (Connection otherRelay = dataSource.getConnection(); Connection rowLock = dataSource.getConnection();
+             Statement relay = otherRelay.createStatement(); Statement row = rowLock.createStatement()) {
+            // Outra instância publicando: enquanto ela segura a trava do relay, esta não publica nada.
+            otherRelay.setAutoCommit(false);
+            relay.execute("SELECT pg_advisory_xact_lock(4815160001)");
+            UUID entry = ledger.transfer(caller, "ordem-" + UUID.randomUUID(), ana, bia, Money.ofCents(100), "Pix").transfer().entryId();
+            ledger.reverse(caller, entry);
+            Thread.sleep(700);
+            assertThat(unpublished(ana)).as("um relay por vez").isEqualTo(2);
+
+            // Transferência presa em outra transação: o estorno espera em vez de passar na frente.
+            rowLock.setAutoCommit(false);
+            row.execute("SELECT 1 FROM outbox_events WHERE event_type = 'TransferCompleted' AND partition_key = '" + ana + "' FOR UPDATE");
+            otherRelay.rollback();
+            Thread.sleep(700);
+            assertThat(unpublished(ana)).as("estorno não ultrapassa a transferência").isEqualTo(2);
+            rowLock.rollback();
+        }
+
+        List<String> types = new ArrayList<>();
+        try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(Map.of(
+                ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, kafka.getBootstrapServers(),
+                ConsumerConfig.GROUP_ID_CONFIG, "it-" + UUID.randomUUID(),
+                ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest",
+                ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class,
+                ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class))) {
+            consumer.subscribe(List.of("ledger.transfers"));
+            long until = System.nanoTime() + Duration.ofSeconds(45).toNanos();
+            while (types.size() < 2 && System.nanoTime() < until) {
+                consumer.poll(Duration.ofMillis(500)).forEach(r -> {
+                    if (ana.toString().equals(r.key())) {
+                        types.add(new String(r.headers().lastHeader("event-type").value(), StandardCharsets.UTF_8));
+                    }
+                });
+            }
+        }
+        assertThat(types).containsExactly("TransferCompleted", "EntryReversed");
+    }
+
+    private long unpublished(UUID key) {
+        return jdbc.sql("SELECT count(*) FROM outbox_events WHERE partition_key = :key AND published_at IS NULL")
+            .param("key", key.toString()).query(Long.class).single();
     }
 
     @Test
