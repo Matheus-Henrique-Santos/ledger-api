@@ -28,7 +28,7 @@ class OutboxRelayOrderTest {
         return OutboxRelay.sendInOrder(List.of(TRANSFER, OTHER, REVERSAL), event -> {
             sent.add(event.id());
             return event == failing ? CompletableFuture.failedFuture(failure) : CompletableFuture.completedFuture(null);
-        });
+        }, () -> false);
     }
 
     @Test
@@ -57,7 +57,7 @@ class OutboxRelayOrderTest {
                 ack.completeExceptionally(new TimeoutException("ack perdido"));
             }
             return event == TRANSFER ? ack : CompletableFuture.completedFuture(null);
-        });
+        }, () -> false);
 
         assertThat(sent).containsExactly(1L, 2L);
         assertThat(outcomes).hasSize(2);
@@ -66,10 +66,21 @@ class OutboxRelayOrderTest {
     }
 
     @Test
-    void poisonEventDoesNotHoldTheNextOnes() {
+    void refusedEventHoldsItsOwnKeyButNotTheOthers() {
         List<Outcome> outcomes = send(TRANSFER, new RecordTooLargeException("grande demais"));
 
-        assertThat(sent).containsExactly(1L, 2L, 3L);
-        assertThat(outcomes).extracting(Outcome::event).containsExactly(TRANSFER, OTHER, REVERSAL);
+        assertThat(sent).as("o estorno espera a transferência sair ou ser descartada").containsExactly(1L, 2L);
+        assertThat(outcomes).extracting(Outcome::event).containsExactly(TRANSFER, OTHER);
+    }
+
+    @Test
+    void slowBatchStopsBetweenRoundsAndKeepsWhatWasAcknowledged() {
+        List<Outcome> outcomes = OutboxRelay.sendInOrder(List.of(TRANSFER, OTHER, REVERSAL), event -> {
+            sent.add(event.id());
+            return CompletableFuture.completedFuture(null);
+        }, () -> true);
+
+        assertThat(sent).containsExactly(1L, 2L);
+        assertThat(outcomes).extracting(Outcome::failure).containsOnlyNulls();
     }
 }

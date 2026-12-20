@@ -1,6 +1,7 @@
 package com.matheushenrique.ledger.infrastructure;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -9,6 +10,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.producer.ProducerRecord;
@@ -36,8 +38,10 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <ul>
  *   <li>temporárias (broker fora, timeout): o evento fica pendente e o lote para, sem enviar os seguintes; sai
  *       quando o broker volta, sem gastar tentativas;</li>
- *   <li>definitivas (ex.: mensagem maior que o limite do broker): conta uma tentativa; depois de
- *       {@code max-attempts} o evento é marcado como venenoso (failed_at) e sai da fila sem travar os outros.</li>
+ *   <li>definitivas (ex.: mensagem maior que o limite do broker): conta uma tentativa e segura os
+ *       próximos da mesma chave; depois de
+ *       {@code max-attempts} o evento é marcado como venenoso (failed_at) e sai da fila e libera os seguintes.
+ *       Outras chaves não esperam.</li>
  * </ul>
  * Publicados há mais de {@code retention-days} são apagados em lotes.
  */
@@ -49,6 +53,8 @@ class OutboxRelay {
     private static final int PURGE_BATCH = 1_000;
     /** Trava consultiva que deixa um relay publicar por vez, mesmo com várias instâncias no ar. */
     private static final long RELAY_LOCK = 4_815_160_001L;
+    /** Depois disto o lote não abre rodada nova: confirma o que saiu e solta a trava; o resto fica para o próximo. */
+    private static final Duration BATCH_BUDGET = Duration.ofSeconds(30);
 
     record Pending(long id, String eventId, String type, String key, String payload) {}
 
@@ -122,6 +128,10 @@ class OutboxRelay {
         if (!alone) {
             return new BatchResult(0, false);
         }
+        // Se a máquina sumir no meio do lote sem fechar a conexão, o banco encerra a sessão e solta a trava;
+        // sem isto, as outras instâncias ficariam sem publicar até o keepalive do TCP (horas).
+        jdbc.sql("SET LOCAL idle_in_transaction_session_timeout = '180s'").update();
+        long deadline = System.nanoTime() + BATCH_BUDGET.toNanos();
         List<Pending> pending = jdbc.sql("""
                 SELECT id, event_id, event_type, partition_key, payload::text AS payload
                 FROM outbox_events WHERE published_at IS NULL AND failed_at IS NULL
@@ -133,7 +143,7 @@ class OutboxRelay {
             .list();
         int published = 0;
         boolean brokerDown = false;
-        for (Outcome outcome : sendInOrder(pending, this::send)) {
+        for (Outcome outcome : sendInOrder(pending, this::send, () -> System.nanoTime() - deadline > 0)) {
             Pending event = outcome.event();
             Throwable failure = outcome.failure();
             if (failure == null) {
@@ -157,11 +167,14 @@ class OutboxRelay {
     /**
      * Envia em rodadas com no máximo um evento por chave: os de chaves diferentes saem juntos, e o próximo da
      * mesma chave só depois do ack do anterior. Assim uma falha no meio não deixa o estorno passar à frente da
-     * transferência. Na primeira falha temporária nada mais é enviado; os que sobraram não voltam no resultado.
+     * transferência: depois de qualquer falha, os seguintes daquela chave esperam o próximo lote. Na primeira falha
+     * temporária, ou com {@code timeUp}, nada mais é enviado. Os que não saíram não voltam no resultado.
      */
-    static List<Outcome> sendInOrder(List<Pending> pending, Function<Pending, CompletableFuture<?>> sender) {
+    static List<Outcome> sendInOrder(List<Pending> pending, Function<Pending, CompletableFuture<?>> sender,
+                                     BooleanSupplier timeUp) {
         List<Outcome> outcomes = new ArrayList<>(pending.size());
         List<Pending> remaining = pending;
+        Set<String> held = new HashSet<>();
         boolean stop = false;
         while (!remaining.isEmpty() && !stop) {
             Set<String> keys = new HashSet<>();
@@ -169,6 +182,9 @@ class OutboxRelay {
             List<Pending> round = new ArrayList<>();
             List<CompletableFuture<?>> sent = new ArrayList<>();
             for (Pending event : remaining) {
+                if (held.contains(event.key())) {
+                    continue;
+                }
                 if (!keys.add(event.key())) {
                     later.add(event);
                 } else if (!stop) {
@@ -181,10 +197,14 @@ class OutboxRelay {
             }
             for (int i = 0; i < round.size(); i++) {
                 Throwable failure = await(sent.get(i));
-                stop |= failure != null && isTransient(failure);
+                if (failure != null) {
+                    held.add(round.get(i).key());
+                    stop |= isTransient(failure);
+                }
                 outcomes.add(new Outcome(round.get(i), failure));
             }
             remaining = later;
+            stop |= timeUp.getAsBoolean();
         }
         return outcomes;
     }

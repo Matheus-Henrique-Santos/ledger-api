@@ -102,7 +102,7 @@ $pix = @{ fromAccountId = $ana.id; toAccountId = $bia.id; amountCents = 2500; de
 Invoke-RestMethod -Method Post http://localhost:8060/v1/transfers -Headers ($H + @{ 'Idempotency-Key' = 'pix-2026-12-06-0001' }) -ContentType 'application/json' -Body $pix
 ```
 
-**Formatos.** Valores entram e saem em centavos inteiros (`amountCents`, `balanceCents`…, `long`); onde há também um campo de exibição (`amount`), ele é uma string decimal com ponto e duas casas (`"25.00"`), nunca `number` de ponto flutuante. Datas são ISO-8601 em UTC com `Z` (`2026-12-06T20:15:00.123456Z`); limites diário/noturno e o dia do extrato são contados no fuso `America/Sao_Paulo`.
+**Formatos.** Valores entram e saem em centavos inteiros (`amountCents`, `balanceCents`…, `long`), sem ponto no JSON: `2500.0` também é recusado; onde há também um campo de exibição (`amount`), ele é uma string decimal com ponto e duas casas (`"25.00"`), nunca `number` de ponto flutuante. Datas são ISO-8601 em UTC com `Z` (`2026-12-06T20:15:00.123456Z`); limites diário/noturno e o dia do extrato são contados no fuso `America/Sao_Paulo`.
 
 Erros seguem a RFC 9457 (`application/problem+json`) com um `code` estável, também nos erros de protocolo:
 
@@ -160,7 +160,8 @@ Um relay agendado publica os pendentes no tópico `ledger.transfers`:
 - headers `event-id` e `event-type`. A entrega é **at-least-once**: se o processo cair entre o ack e o `COMMIT`, o evento sai de novo, e o consumidor deduplica pelo `event-id`.
 - eventos de contas diferentes são disparados juntos e os acks são esperados depois (uma conta lenta não serializa as demais);
 - **broker fora** (timeout, erro retentável): o evento continua pendente sem gastar tentativas, o lote para ali e tudo sai quando o Kafka volta — a transação de negócio nunca espera o Kafka;
-- **evento venenoso** (recusa definitiva, ex.: maior que o limite do broker): cada falha conta uma tentativa; depois de `ledger.outbox.max-attempts` (padrão 10) ele recebe `failed_at`, sai da fila com o motivo em `last_error` e não trava os próximos;
+- **evento venenoso** (recusa definitiva, ex.: maior que o limite do broker): cada falha conta uma tentativa e os próximos da mesma conta esperam; depois de `ledger.outbox.max-attempts` (padrão 10) ele recebe `failed_at`, sai da fila com o motivo em `last_error` e libera os seguintes; as outras contas não esperam;
+- um lote dura no máximo cerca de 30 s e, se a máquina cair no meio dele, o banco encerra a sessão em 180 s e outra instância assume;
 - publicados há mais de `ledger.outbox.retention-days` (padrão 7) são apagados em lotes de 1.000 a cada hora.
 
 ```json

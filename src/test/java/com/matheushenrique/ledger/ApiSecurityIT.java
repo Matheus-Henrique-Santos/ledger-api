@@ -210,6 +210,8 @@ class ApiSecurityIT {
 
         HttpResponse<String> transfer = call(bankA, "POST", "/v1/transfers",
             transferBody(ana, bia, 19).replace("\"amountCents\":19", "\"amountCents\":19.99"), "fracionado-0001");
+        HttpResponse<String> whole = call(bankA, "POST", "/v1/transfers",
+            transferBody(ana, bia, 100).replace("\"amountCents\":100", "\"amountCents\":100.0"), "fracionado-0002");
         HttpResponse<String> entry = call(bankA, "POST", "/v1/entries", """
             {"description":"Depósito","postings":[
               {"accountId":"%s","direction":"DEBIT","amountCents":25.5},
@@ -218,7 +220,7 @@ class ApiSecurityIT {
         HttpResponse<String> limits = call(bankA, "PUT", "/v1/accounts/" + ana + "/limits",
             "{\"dailyCents\":1000.5,\"nightlyCents\":500}");
 
-        for (HttpResponse<String> response : List.of(transfer, entry, limits)) {
+        for (HttpResponse<String> response : List.of(transfer, whole, entry, limits)) {
             assertThat(response.statusCode()).as(response.body()).isEqualTo(400);
             assertThat(response.body()).contains("\"code\":\"malformed_body\"");
         }
