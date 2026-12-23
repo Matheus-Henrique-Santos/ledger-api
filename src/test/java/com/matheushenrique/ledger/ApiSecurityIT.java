@@ -258,6 +258,20 @@ class ApiSecurityIT {
     }
 
     @Test
+    void keysLiveOnlyInApiKeysAfterTheLegacyColumnsAreDropped() throws Exception {
+        List<String> legacy = jdbc.sql("""
+                SELECT column_name FROM information_schema.columns
+                 WHERE table_schema = current_schema() AND table_name = 'api_clients'
+                   AND column_name IN ('key_hash', 'admin')
+                """).query(String.class).list();
+        assertThat(legacy).as("V14 remove as colunas obsoletas").isEmpty();
+
+        ApiClientService.Issued issued = clients.issueAdminKeyFor("Banco Pós-V14");
+        String ana = openAccount(issued.apiKey(), "52998224725");
+        assertThat(deposit(issued.apiKey(), ana, 100).statusCode()).as("o escopo admin vem de api_keys").isEqualTo(201);
+    }
+
+    @Test
     void simultaneousServerCommandsCreateOneClient() throws Exception {
         try (ExecutorService pool = Executors.newFixedThreadPool(6)) {
             List<Callable<UUID>> tasks = Collections.nCopies(6, () -> clients.issueAdminKeyFor("Banco Simultâneo").caller().clientId());
