@@ -90,7 +90,7 @@ function Start-Stack {
     if ($LASTEXITCODE -ne 0) { Stop-ComErro 'a stack não ficou saudável. Veja: .\dev.ps1 -Acao Logs' }
     Write-Host ''
     Write-Host 'ledger-api no ar:' -ForegroundColor Green
-    Write-Host "  Saúde:  http://localhost:$($valores.APP_PORT)/actuator/health"
+    Write-Host "  Saúde:  http://localhost:$($valores.APP_PORT)/readyz"
     Write-Host "  Swagger UI: http://localhost:$($valores.APP_PORT)/swagger-ui.html"
     Write-Host "  Banco:  postgresql://ledger@localhost:$($valores.DB_PORT)/ledger"
     Write-Host "  Chave de API (usuário Matheus, admin): $($valores.DEV_API_KEY)"
@@ -134,7 +134,7 @@ switch ($Acao) {
         docker compose ps
         try {
             Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 "http://localhost:$($valores.APP_PORT)/readyz" | Out-Null
-            Write-Host "Saúde: OK (http://localhost:$($valores.APP_PORT)/actuator/health)"
+            Write-Host "Saúde: OK (http://localhost:$($valores.APP_PORT)/readyz)"
         } catch {
             Write-Host 'Saúde: fora do ar'
         }

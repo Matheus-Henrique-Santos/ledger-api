@@ -194,7 +194,7 @@ docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh \
 
 - **Rastreio W3C.** Um `traceparent` recebido no pedido é continuado (Micrometer Tracing com a ponte do OpenTelemetry, só para propagar: nenhum span é exportado); sem ele, a API abre um trace novo. Toda linha de log escrita durante o pedido leva `[trace_id=… span_id=…]`, e o evento do outbox guarda o `traceparent` e o repassa no header da mensagem do Kafka, para o consumidor seguir o mesmo trace.
 - **Saúde.** `/livez` e `/readyz` (banco incluído) ficam sempre na porta da API; `/actuator/health` também, enquanto o actuator estiver nela.
-- **Métricas (desligadas por padrão).** Com o profile `metrics` (`SPRING_PROFILES_ACTIVE=dev,metrics`, por exemplo), o actuator vai para a porta de gestão `METRICS_PORT` (padrão 9464) com `/actuator/prometheus`. Essa porta não pede chave (só saúde, info e Prometheus passam; qualquer outro endpoint é recusado): deixe-a só na rede interna, como o `/metrics` dos outros serviços. Sem o profile, não há métricas expostas em lugar nenhum.
+- **Métricas (desligadas por padrão).** Com o profile `metrics` (`SPRING_PROFILES_ACTIVE=dev,metrics`, por exemplo), o actuator vai para a porta de gestão `METRICS_PORT` (padrão 9464) com `/actuator/prometheus`. Essa porta não pede chave (só saúde, info e Prometheus passam; qualquer outro endpoint é recusado): deixe-a só na rede interna, como o `/metrics` dos outros serviços. Sem o profile, não há métricas expostas em lugar nenhum. `./dev.sh validate` confere `/actuator/health` (componente `ledger` da conciliação) e por isso roda no profile padrão do compose, sem `metrics`.
 
 | Métrica | O que mede |
 |---|---|

@@ -57,7 +57,7 @@ subir() {
   docker compose up -d --build --wait
   echo
   echo "ledger-api no ar:"
-  echo "  Saúde:  http://localhost:${APP_PORT}/actuator/health"
+  echo "  Saúde:  http://localhost:${APP_PORT}/readyz"
   echo "  Swagger UI: http://localhost:${APP_PORT}/swagger-ui.html"
   echo "  Banco:  postgresql://ledger@localhost:${DB_PORT}/ledger"
   echo "  Chave de API (usuário Matheus, admin): ${DEV_API_KEY}"
@@ -101,7 +101,7 @@ case "$acao" in
     ler_env
     docker compose ps
     if curl -fsS "http://localhost:${APP_PORT}/readyz" >/dev/null 2>&1; then
-      echo "Saúde: OK (http://localhost:${APP_PORT}/actuator/health)"
+      echo "Saúde: OK (http://localhost:${APP_PORT}/readyz)"
     else
       echo "Saúde: fora do ar"
     fi

@@ -9,6 +9,10 @@ spring:
       maximum-pool-size: ${DATABASE_POOL_SIZE:10}
   flyway:
     locations: classpath:db/migration
+    postgresql:
+      # Trava de sessão em vez da transacional: CREATE INDEX CONCURRENTLY espera todas as transações abertas,
+      # inclusive a da trava do próprio Flyway, e ficaria parado para sempre (V16).
+      transactional-lock: false
   threads:
     virtual:
       enabled: true
