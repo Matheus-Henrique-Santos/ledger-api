@@ -67,11 +67,13 @@ class EntryController {
     ResponseEntity<EntryResponse> post(@AuthenticationPrincipal Caller caller,
                                        @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
                                        @Valid @RequestBody PostEntryRequest request) {
-        List<Posting> postings = request.postings().stream()
-            .map(p -> new Posting(p.accountId(), p.direction(), Money.ofCents(p.amountCents())))
-            .toList();
-        LedgerService.EntryResult result = metrics.record(Operation.ENTRY,
-            () -> ledger.post(caller, idempotencyKey, request.description(), postings), LedgerService.EntryResult::replayed);
+        // Montar as partidas dentro do record: valor fora do limite (AMOUNT_TOO_LARGE) também é contado.
+        LedgerService.EntryResult result = metrics.record(Operation.ENTRY, () -> {
+            List<Posting> postings = request.postings().stream()
+                .map(p -> new Posting(p.accountId(), p.direction(), Money.ofCents(p.amountCents())))
+                .toList();
+            return ledger.post(caller, idempotencyKey, request.description(), postings);
+        }, LedgerService.EntryResult::replayed);
         JournalEntry entry = result.entry();
         return ResponseEntity.status(result.replayed() ? HttpStatus.OK : HttpStatus.CREATED)
             .location(URI.create("/v1/entries/" + entry.id()))

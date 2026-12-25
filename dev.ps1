@@ -105,7 +105,7 @@ function Invoke-Validate {
     $valores = Read-DevEnv
     $url = "http://localhost:$($valores.APP_PORT)"
     try {
-        Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 "$url/actuator/health/readiness" | Out-Null
+        Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 "$url/readyz" | Out-Null
     } catch {
         Start-Stack
     }
@@ -133,7 +133,7 @@ switch ($Acao) {
         $valores = Read-DevEnv
         docker compose ps
         try {
-            Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 "http://localhost:$($valores.APP_PORT)/actuator/health/readiness" | Out-Null
+            Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 "http://localhost:$($valores.APP_PORT)/readyz" | Out-Null
             Write-Host "Saúde: OK (http://localhost:$($valores.APP_PORT)/actuator/health)"
         } catch {
             Write-Host 'Saúde: fora do ar'

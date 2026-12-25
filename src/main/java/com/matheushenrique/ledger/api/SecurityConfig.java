@@ -22,7 +22,8 @@ import org.springframework.security.web.util.matcher.RequestMatcher;
  * lançamento manual/estorno (movimentar conta de cliente fora de /v1/transfers furaria limites e idempotência).
  * Rotas admin só de leitura casam por caminho, sem método, para HEAD/OPTIONS não escaparem da regra.
  * A porta de gestão (profile metrics: /actuator/prometheus) não pede chave: é interna, como o METRICS_ADDR dos
- * outros serviços, e só é aberta quando é mesmo outra porta, nunca na da API.
+ * outros serviços, e só é aberta quando é mesmo outra porta, nunca na da API. Nela só saúde, info e Prometheus
+ * passam: se alguém expuser env, heapdump ou loggers por variável de ambiente, continuam fechados.
  */
 @Configuration
 class SecurityConfig {
@@ -44,7 +45,8 @@ class SecurityConfig {
             .requestCache(cache -> cache.disable())
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .authorizeHttpRequests(auth -> auth
-                .requestMatchers(managementPort(env)).permitAll()
+                .requestMatchers(managementEndpoint(env)).permitAll()
+                .requestMatchers(managementPort(env)).denyAll()
                 .requestMatchers("/livez", "/readyz", "/error", "/actuator/health", "/actuator/health/**",
                     "/actuator/info",
                     "/v3/api-docs", "/v3/api-docs/**", "/swagger-ui.html", "/swagger-ui/**").permitAll()
@@ -68,6 +70,16 @@ class SecurityConfig {
             Integer server = env.getProperty("local.server.port", Integer.class);
             return management != null && management > 0 && !management.equals(server)
                 && request.getLocalPort() == management;
+        };
+    }
+
+    /** Saúde, info ou Prometheus chegando pela porta de gestão. */
+    static RequestMatcher managementEndpoint(Environment env) {
+        RequestMatcher port = managementPort(env);
+        return request -> {
+            String path = request.getRequestURI();
+            return port.matches(request) && (path.equals("/actuator/prometheus") || path.equals("/actuator/info")
+                || path.equals("/actuator/health") || path.startsWith("/actuator/health/"));
         };
     }
 

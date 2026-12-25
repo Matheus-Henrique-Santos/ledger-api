@@ -68,7 +68,7 @@ subir() {
 validar() {
   command -v node >/dev/null 2>&1 || falha "Node.js não encontrado (a validação usa Node 20+). Instale com 'nvm install --lts'."
   ler_env
-  curl -fsS "http://localhost:${APP_PORT}/actuator/health/readiness" >/dev/null 2>&1 || subir
+  curl -fsS "http://localhost:${APP_PORT}/readyz" >/dev/null 2>&1 || subir
   node validate/validate.mjs --base-url "http://localhost:${APP_PORT}" --key "$DEV_API_KEY"
 }
 
@@ -100,7 +100,7 @@ case "$acao" in
     checar_docker
     ler_env
     docker compose ps
-    if curl -fsS "http://localhost:${APP_PORT}/actuator/health/readiness" >/dev/null 2>&1; then
+    if curl -fsS "http://localhost:${APP_PORT}/readyz" >/dev/null 2>&1; then
       echo "Saúde: OK (http://localhost:${APP_PORT}/actuator/health)"
     else
       echo "Saúde: fora do ar"

@@ -3,6 +3,7 @@ package com.matheushenrique.ledger.api;
 import com.matheushenrique.ledger.domain.LedgerRuleViolation;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.dao.DataIntegrityViolationException;
 import java.util.Locale;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -23,11 +24,18 @@ class OperationMetrics {
 
     OperationMetrics(MeterRegistry registry) {
         this.registry = registry;
+        // As séries principais existem desde a subida (com 0), para alertas de taxa não verem "sem dado".
+        for (Operation operation : Operation.values()) {
+            for (String result : new String[] {"posted", "replayed", "error"}) {
+                counter(operation, result);
+            }
+        }
     }
 
     /**
      * Roda a operação e conta o resultado: {@code posted}, {@code replayed}, o código da regra violada
-     * ({@code insufficient_funds}, {@code limit_exceeded}…) ou {@code error} para o resto.
+     * ({@code insufficient_funds}, {@code limit_exceeded}…), os mesmos códigos que o {@code LedgerExceptionHandler}
+     * dá para estouro de valor ({@code amount_too_large}) e conflito no banco ({@code conflict}), ou {@code error}.
      */
     <T> T record(Operation operation, Supplier<T> call, Predicate<T> replayed) {
         String result = "error";
@@ -38,6 +46,12 @@ class OperationMetrics {
         } catch (LedgerRuleViolation violation) {
             result = violation.code().name().toLowerCase(Locale.ROOT);
             throw violation;
+        } catch (ArithmeticException overflow) {
+            result = "amount_too_large";
+            throw overflow;
+        } catch (DataIntegrityViolationException conflict) {
+            result = "conflict";
+            throw conflict;
         } finally {
             counter(operation, result).increment();
         }
