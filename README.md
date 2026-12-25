@@ -166,7 +166,7 @@ Um relay agendado publica os pendentes no tópico `ledger.transfers`:
 - um relay publica por vez, sob trava consultiva do PostgreSQL: com várias instâncias, as outras esperam o próximo ciclo em vez de trocar a ordem dos eventos;
 - chave da mensagem = conta de origem, e o próximo evento da mesma chave só sai depois do ack do anterior, então os eventos de uma conta chegam em ordem na mesma partição;
 - produtor idempotente com `acks=all`; `published_at` só é gravado depois do ack do broker;
-- headers `event-id` e `event-type`. A entrega é **at-least-once**: se o processo cair entre o ack e o `COMMIT`, o evento sai de novo, e o consumidor deduplica pelo `event-id`.
+- headers `event-id`, `event-type` e `traceparent` (o rastreio W3C do pedido que gerou o evento, quando houver). A entrega é **at-least-once**: se o processo cair entre o ack e o `COMMIT`, o evento sai de novo, e o consumidor deduplica pelo `event-id`.
 - eventos de contas diferentes são disparados juntos e os acks são esperados depois (uma conta lenta não serializa as demais);
 - **broker fora** (timeout, erro retentável): o evento continua pendente sem gastar tentativas, o lote para ali e tudo sai quando o Kafka volta — a transação de negócio nunca espera o Kafka;
 - **evento venenoso** (recusa definitiva, ex.: maior que o limite do broker): cada falha conta uma tentativa e os próximos da mesma conta esperam; depois de `ledger.outbox.max-attempts` (padrão 10) ele recebe `failed_at`, sai da fila com o motivo em `last_error` e libera os seguintes; as outras contas não esperam;
@@ -190,9 +190,24 @@ docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh \
   --bootstrap-server kafka:9092 --topic ledger.transfers --from-beginning
 ```
 
+## Observabilidade
+
+- **Rastreio W3C.** Um `traceparent` recebido no pedido é continuado (Micrometer Tracing com a ponte do OpenTelemetry, só para propagar: nenhum span é exportado); sem ele, a API abre um trace novo. Toda linha de log escrita durante o pedido leva `[trace_id=… span_id=…]`, e o evento do outbox guarda o `traceparent` e o repassa no header da mensagem do Kafka, para o consumidor seguir o mesmo trace.
+- **Saúde.** `/livez` e `/readyz` (banco incluído) ficam sempre na porta da API; `/actuator/health` também, enquanto o actuator estiver nela.
+- **Métricas (desligadas por padrão).** Com o profile `metrics` (`SPRING_PROFILES_ACTIVE=dev,metrics`, por exemplo), o actuator vai para a porta de gestão `METRICS_PORT` (padrão 9464) com `/actuator/prometheus`. Essa porta não pede chave (só saúde, info e Prometheus passam; qualquer outro endpoint é recusado): deixe-a só na rede interna, como o `/metrics` dos outros serviços. Sem o profile, não há métricas expostas em lugar nenhum. `./dev.sh validate` confere `/actuator/health` (componente `ledger` da conciliação) e por isso roda no profile padrão do compose, sem `metrics`.
+
+| Métrica | O que mede |
+|---|---|
+| `ledger_operations_total{operation, result}` | transferências, lançamentos manuais e estornos: `posted`, `replayed` ou o código do erro (`insufficient_funds`, `limit_exceeded`…) |
+| `http_server_requests_seconds` | latência por rota, com o modelo da rota (`/v1/transfers/{id}`), nunca o id |
+| `ledger_outbox_events{state="pending\|failed"}`, `ledger_outbox_oldest_pending_seconds`, `ledger_outbox_queue_up` | fila do outbox, lida por um agendamento a cada 5 s (nunca no scrape), com statement_timeout de 1,5 s; `queue_up` 0 quando a leitura falha ou passa de 30 s |
+| `ledger_outbox_publish_total{result}` | envios ao Kafka: `published`, `transient_error`, `permanent_error`, `poisoned` |
+
+Nenhum rótulo leva conta, cliente, chave ou valor.
+
 ## Stack
 
-Java 25 · Spring Boot 4.2 (Web MVC, JDBC, Actuator, Kafka) · Flyway · PostgreSQL 17 · Apache Kafka 4.1 (KRaft) · JUnit 5 · Testcontainers · ArchUnit · Gradle (Kotlin DSL) · Docker Compose · GitHub Actions.
+Java 25 · Spring Boot 4.2 (Web MVC, JDBC, Actuator, Kafka) · Micrometer (Prometheus e Tracing) · Flyway · PostgreSQL 17 · Apache Kafka 4.1 (KRaft) · JUnit 5 · Testcontainers · ArchUnit · Gradle (Kotlin DSL) · Docker Compose · GitHub Actions.
 
 ## Rodar localmente
 

@@ -3,13 +3,18 @@ package com.matheushenrique.ledger.infrastructure;
 import com.matheushenrique.ledger.application.TransferEvents;
 import com.matheushenrique.ledger.domain.JournalEntry;
 import com.matheushenrique.ledger.domain.Transfer;
+import io.micrometer.tracing.Tracer;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.UUID;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 
-/** Grava o evento no outbox dentro da transação corrente; só existe evento se a transferência foi confirmada. */
+/**
+ * Grava o evento no outbox dentro da transação corrente; só existe evento se a transferência foi confirmada.
+ * Junto vai o traceparent do pedido, que o relay repassa no header da mensagem do Kafka.
+ */
 @Component
 class JdbcTransferEvents implements TransferEvents {
 
@@ -17,9 +22,11 @@ class JdbcTransferEvents implements TransferEvents {
     static final String ENTRY_REVERSED = "EntryReversed";
 
     private final JdbcClient jdbc;
+    private final ObjectProvider<Tracer> tracer;
 
-    JdbcTransferEvents(JdbcClient jdbc) {
+    JdbcTransferEvents(JdbcClient jdbc, ObjectProvider<Tracer> tracer) {
         this.jdbc = jdbc;
+        this.tracer = tracer;
     }
 
     @Override
@@ -43,8 +50,8 @@ class JdbcTransferEvents implements TransferEvents {
 
     private void insert(UUID eventId, String type, UUID aggregateId, String key, String payload, Instant createdAt) {
         jdbc.sql("""
-                INSERT INTO outbox_events (event_id, event_type, aggregate_id, partition_key, payload, created_at)
-                VALUES (:eventId, :type, :aggregateId, :key, CAST(:payload AS jsonb), :createdAt)
+                INSERT INTO outbox_events (event_id, event_type, aggregate_id, partition_key, payload, created_at, traceparent)
+                VALUES (:eventId, :type, :aggregateId, :key, CAST(:payload AS jsonb), :createdAt, :traceparent)
                 """)
             .param("eventId", eventId)
             .param("type", type)
@@ -52,6 +59,7 @@ class JdbcTransferEvents implements TransferEvents {
             .param("key", key)
             .param("payload", payload)
             .param("createdAt", Timestamp.from(createdAt))
+            .param("traceparent", Traceparent.current(tracer.getIfAvailable()))
             .update();
     }
 

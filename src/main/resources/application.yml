@@ -9,6 +9,10 @@ spring:
       maximum-pool-size: ${DATABASE_POOL_SIZE:10}
   flyway:
     locations: classpath:db/migration
+    postgresql:
+      # Trava de sessão em vez da transacional: CREATE INDEX CONCURRENTLY espera todas as transações abertas,
+      # inclusive a da trava do próprio Flyway, e ficaria parado para sempre (V16).
+      transactional-lock: false
   threads:
     virtual:
       enabled: true
@@ -32,6 +36,11 @@ server:
   port: ${SERVER_PORT:8080}
   shutdown: graceful
 
+logging:
+  pattern:
+    # trace_id/span_id do traceparent (W3C) em toda linha de log escrita durante um pedido.
+    correlation: "[trace_id=%X{traceId:-} span_id=%X{spanId:-}] "
+
 management:
   endpoints:
     web:
@@ -44,9 +53,31 @@ management:
       probes:
         enabled: true
       group:
+        # /livez e /readyz ficam sempre na porta da API, também quando o actuator vai para a porta de gestão.
+        liveness:
+          additional-path: "server:/livez"
         readiness:
           include: readinessState,db
           show-components: always
+          additional-path: "server:/readyz"
+  tracing:
+    # Não há exportador de spans: amostrar tudo só garante trace_id no log e flag "01" repassada adiante.
+    sampling:
+      probability: 1.0
+    propagation:
+      type: w3c
+    # baggage de quem chama não é confiável e não entra no MDC nem segue adiante.
+    baggage:
+      enabled: false
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+      # Limita os buckets do histograma à faixa que interessa a uma API de razão (5 ms a 10 s).
+      minimum-expected-value:
+        http.server.requests: 5ms
+      maximum-expected-value:
+        http.server.requests: 10s
   info:
     env:
       enabled: true

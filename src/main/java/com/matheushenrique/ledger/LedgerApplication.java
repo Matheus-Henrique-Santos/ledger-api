@@ -30,8 +30,8 @@ public class LedgerApplication {
      * em produção, onde não há seed. Não disputa a porta nem publica eventos no lugar da instância que está no ar.
      */
     private static int issueAdminKey(String clientName, String[] args) {
-        String[] command = Stream.concat(Arrays.stream(args),
-            Stream.of("--server.port=0", "--ledger.outbox.relay.enabled=false")).toArray(String[]::new);
+        String[] command = Stream.concat(Arrays.stream(args), Stream.of("--server.port=0",
+            "--management.server.port=-1", "--ledger.outbox.relay.enabled=false")).toArray(String[]::new);
         try (ConfigurableApplicationContext context = SpringApplication.run(LedgerApplication.class, command)) {
             ApiClientService.Issued issued = context.getBean(ApiClientService.class).issueAdminKeyFor(clientName);
             // Direto na saída, fora do log: a chave em claro não pode ir parar no agregador de logs.

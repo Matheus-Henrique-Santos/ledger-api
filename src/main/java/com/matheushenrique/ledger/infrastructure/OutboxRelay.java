@@ -12,6 +12,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.errors.RetriableException;
@@ -43,7 +45,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  *       {@code max-attempts} o evento é marcado como venenoso (failed_at) e sai da fila e libera os seguintes.
  *       Outras chaves não esperam.</li>
  * </ul>
- * Publicados há mais de {@code retention-days} são apagados em lotes.
+ * Publicados há mais de {@code retention-days} são apagados em lotes. Cada mensagem leva o traceparent do pedido
+ * que gerou o evento (header {@code traceparent}), e cada envio é contado em
+ * {@code ledger_outbox_publish_total{result}}.
  */
 @Configuration(proxyBeanMethods = false)
 @ConditionalOnBooleanProperty("ledger.outbox.relay.enabled")
@@ -56,7 +60,12 @@ class OutboxRelay {
     /** Depois disto o lote não abre rodada nova: confirma o que saiu e solta a trava; o resto fica para o próximo. */
     private static final Duration BATCH_BUDGET = Duration.ofSeconds(30);
 
-    record Pending(long id, String eventId, String type, String key, String payload) {}
+    record Pending(long id, String eventId, String type, String key, String payload, String traceparent) {
+
+        Pending(long id, String eventId, String type, String key, String payload) {
+            this(id, eventId, type, key, payload, null);
+        }
+    }
 
     /** Evento enviado e a falha, ou null se o broker confirmou. */
     record Outcome(Pending event, Throwable failure) {}
@@ -70,8 +79,12 @@ class OutboxRelay {
     private final int batchSize;
     private final int maxAttempts;
     private final int retentionDays;
+    private final Counter publishedCounter;
+    private final Counter transientErrors;
+    private final Counter permanentErrors;
+    private final Counter poisoned;
 
-    OutboxRelay(JdbcClient jdbc, KafkaTemplate<String, String> kafka, TransactionTemplate tx,
+    OutboxRelay(JdbcClient jdbc, KafkaTemplate<String, String> kafka, TransactionTemplate tx, MeterRegistry registry,
                 @Value("${ledger.outbox.topic}") String topic, @Value("${ledger.outbox.batch-size}") int batchSize,
                 @Value("${ledger.outbox.max-attempts:10}") int maxAttempts,
                 @Value("${ledger.outbox.retention-days:7}") int retentionDays) {
@@ -82,6 +95,17 @@ class OutboxRelay {
         this.batchSize = batchSize;
         this.maxAttempts = maxAttempts;
         this.retentionDays = retentionDays;
+        this.publishedCounter = publishCounter(registry, "published");
+        this.transientErrors = publishCounter(registry, "transient_error");
+        this.permanentErrors = publishCounter(registry, "permanent_error");
+        this.poisoned = publishCounter(registry, "poisoned");
+    }
+
+    private static Counter publishCounter(MeterRegistry registry, String result) {
+        return Counter.builder("ledger.outbox.publish")
+            .description("Envios do outbox ao Kafka por resultado (poisoned: desistiu do evento)")
+            .tag("result", result)
+            .register(registry);
     }
 
     @Bean
@@ -133,13 +157,13 @@ class OutboxRelay {
         jdbc.sql("SET LOCAL idle_in_transaction_session_timeout = '180s'").update();
         long deadline = System.nanoTime() + BATCH_BUDGET.toNanos();
         List<Pending> pending = jdbc.sql("""
-                SELECT id, event_id, event_type, partition_key, payload::text AS payload
+                SELECT id, event_id, event_type, partition_key, payload::text AS payload, traceparent
                 FROM outbox_events WHERE published_at IS NULL AND failed_at IS NULL
                 ORDER BY id LIMIT :limit FOR UPDATE
                 """)
             .param("limit", batchSize)
             .query((rs, row) -> new Pending(rs.getLong("id"), rs.getString("event_id"), rs.getString("event_type"),
-                rs.getString("partition_key"), rs.getString("payload")))
+                rs.getString("partition_key"), rs.getString("payload"), rs.getString("traceparent")))
             .list();
         int published = 0;
         boolean brokerDown = false;
@@ -150,8 +174,10 @@ class OutboxRelay {
                 jdbc.sql("UPDATE outbox_events SET published_at = now(), last_error = NULL WHERE id = :id")
                     .param("id", event.id()).update();
                 published++;
+                publishedCounter.increment();
             } else if (isTransient(failure)) {
                 brokerDown = true;
+                transientErrors.increment();
                 jdbc.sql("UPDATE outbox_events SET last_error = :error WHERE id = :id")
                     .param("id", event.id()).param("error", describe(failure)).update();
             } else {
@@ -217,7 +243,9 @@ class OutboxRelay {
                 """)
             .param("id", event.id()).param("error", describe(failure)).param("max", maxAttempts)
             .query(Integer.class).single();
+        permanentErrors.increment();
         if (attempts >= maxAttempts) {
+            poisoned.increment();
             log.error("outbox: evento {} ({}) marcado como venenoso após {} tentativas: {}",
                 event.eventId(), event.type(), attempts, describe(failure));
         }
@@ -227,6 +255,10 @@ class OutboxRelay {
         ProducerRecord<String, String> message = new ProducerRecord<>(topic, event.key(), event.payload());
         message.headers().add("event-id", event.eventId().getBytes(StandardCharsets.UTF_8));
         message.headers().add("event-type", event.type().getBytes(StandardCharsets.UTF_8));
+        // Só repassa o que tem o formato do W3C: o consumidor confia no header para continuar o trace.
+        if (Traceparent.isValid(event.traceparent())) {
+            message.headers().add("traceparent", event.traceparent().getBytes(StandardCharsets.UTF_8));
+        }
         try {
             return kafka.send(message);
         } catch (RuntimeException e) {

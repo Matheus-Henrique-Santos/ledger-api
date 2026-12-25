@@ -1,5 +1,6 @@
 package com.matheushenrique.ledger.api;
 
+import com.matheushenrique.ledger.api.OperationMetrics.Operation;
 import com.matheushenrique.ledger.application.Caller;
 import com.matheushenrique.ledger.application.LedgerService;
 import com.matheushenrique.ledger.domain.JournalEntry;
@@ -50,9 +51,11 @@ class EntryController {
     }
 
     private final LedgerService ledger;
+    private final OperationMetrics metrics;
 
-    EntryController(LedgerService ledger) {
+    EntryController(LedgerService ledger, OperationMetrics metrics) {
         this.ledger = ledger;
+        this.metrics = metrics;
     }
 
     /** Idempotency-Key opcional: repetição com o mesmo corpo devolve 200 com o lançamento original e Idempotent-Replayed: true. */
@@ -64,10 +67,13 @@ class EntryController {
     ResponseEntity<EntryResponse> post(@AuthenticationPrincipal Caller caller,
                                        @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
                                        @Valid @RequestBody PostEntryRequest request) {
-        List<Posting> postings = request.postings().stream()
-            .map(p -> new Posting(p.accountId(), p.direction(), Money.ofCents(p.amountCents())))
-            .toList();
-        LedgerService.EntryResult result = ledger.post(caller, idempotencyKey, request.description(), postings);
+        // Montar as partidas dentro do record: valor fora do limite (AMOUNT_TOO_LARGE) também é contado.
+        LedgerService.EntryResult result = metrics.record(Operation.ENTRY, () -> {
+            List<Posting> postings = request.postings().stream()
+                .map(p -> new Posting(p.accountId(), p.direction(), Money.ofCents(p.amountCents())))
+                .toList();
+            return ledger.post(caller, idempotencyKey, request.description(), postings);
+        }, LedgerService.EntryResult::replayed);
         JournalEntry entry = result.entry();
         return ResponseEntity.status(result.replayed() ? HttpStatus.OK : HttpStatus.CREATED)
             .location(URI.create("/v1/entries/" + entry.id()))
@@ -83,7 +89,7 @@ class EntryController {
     @ResponseStatus(HttpStatus.CREATED)
     @PostMapping("/{id}/reversal")
     ResponseEntity<EntryResponse> reverse(@AuthenticationPrincipal Caller caller, @PathVariable UUID id) {
-        return created(ledger.reverse(caller, id));
+        return created(metrics.record(Operation.REVERSAL, () -> ledger.reverse(caller, id), entry -> false));
     }
 
     private static ResponseEntity<EntryResponse> created(JournalEntry entry) {
