@@ -71,6 +71,10 @@ jobs:
       - name: Saúde e banco migrado
         run: |
           curl -fsS http://localhost:8060/actuator/health/readiness | tee /dev/stderr | grep -q '"db"'
+          curl -fsS http://localhost:8060/readyz | grep -q '"db"'
+          curl -fsS http://localhost:8060/livez > /dev/null
+          # Sem o profile metrics não há /actuator/prometheus na porta da API (nem com chave).
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8060/actuator/prometheus -H 'Authorization: Bearer lg_dev_matheus_123')" = 404
           docker compose exec -T db psql -U ledger -d ledger -tAc "SELECT value FROM ledger_info WHERE key='currency'" | grep -qx BRL
           ./dev.sh status
       - name: Transferência ponta a ponta publica o evento no Kafka
@@ -85,12 +89,18 @@ jobs:
             {\"accountId\":\"00000000-0000-0000-0000-000000000001\",\"direction\":\"DEBIT\",\"amountCents\":10000},
             {\"accountId\":\"$ana\",\"direction\":\"CREDIT\",\"amountCents\":10000}]}" > /dev/null
           corpo="{\"fromAccountId\":\"$ana\",\"toAccountId\":\"$bia\",\"amountCents\":2500,\"description\":\"Aluguel\"}"
-          transfer=$(curl -fsS localhost:8060/v1/transfers -H "$auth" -H 'Content-Type: application/json' -H 'Idempotency-Key: smoke-0001' -d "$corpo" | jq -r .id)
+          trace=0af7651916cd43dd8448eb211c80319c
+          transfer=$(curl -fsS localhost:8060/v1/transfers -H "$auth" -H 'Content-Type: application/json' -H 'Idempotency-Key: smoke-0001' \
+            -H "traceparent: 00-$trace-b7ad6b7169203331-01" -d "$corpo" | jq -r .id)
           test "$(curl -fsS -o /dev/null -w '%{http_code}' localhost:8060/v1/transfers -H "$auth" -H 'Content-Type: application/json' -H 'Idempotency-Key: smoke-0001' -d "$corpo")" = 200
           test "$(curl -fsS localhost:8060/v1/accounts/$bia -H "$auth" | jq .balanceCents)" = 2500
           docker compose exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server kafka:9092 \
-            --topic ledger.transfers --from-beginning --max-messages 1 --timeout-ms 30000 | tee evento.json
+            --topic ledger.transfers --from-beginning --max-messages 1 --timeout-ms 30000 \
+            --property print.headers=true | tee evento.json
           grep -q "$transfer" evento.json
+          # O rastreio de quem chamou segue no log da transferência e no header da mensagem do Kafka.
+          grep -q "traceparent:00-$trace-" evento.json
+          docker compose logs app | grep "trace_id=$trace" | grep -q "transferência $transfer registrada"
           curl -fsS localhost:8060/v1/reconciliation -H "$auth" | jq -e .consistent
       - name: Primeira chave de produção pelo comando do servidor
         run: |

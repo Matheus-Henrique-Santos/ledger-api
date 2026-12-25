@@ -32,6 +32,11 @@ server:
   port: ${SERVER_PORT:8080}
   shutdown: graceful
 
+logging:
+  pattern:
+    # trace_id/span_id do traceparent (W3C) em toda linha de log escrita durante um pedido ou um envio do outbox.
+    correlation: "[trace_id=%X{traceId:-} span_id=%X{spanId:-}] "
+
 management:
   endpoints:
     web:
@@ -44,9 +49,23 @@ management:
       probes:
         enabled: true
       group:
+        # /livez e /readyz ficam sempre na porta da API, também quando o actuator vai para a porta de gestão.
+        liveness:
+          additional-path: "server:/livez"
         readiness:
           include: readinessState,db
           show-components: always
+          additional-path: "server:/readyz"
+  tracing:
+    # Não há exportador de spans: amostrar tudo só garante trace_id no log e flag "01" repassada adiante.
+    sampling:
+      probability: 1.0
+    propagation:
+      type: w3c
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
   info:
     env:
       enabled: true

@@ -182,6 +182,44 @@ class OutboxKafkaIT {
     }
 
     @Test
+    void traceparentRecordedWithTheEventTravelsInTheKafkaHeader() {
+        // Gravado como o JdbcTransferEvents grava dentro de um pedido rastreado; o forjado não pode ser repassado.
+        String traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+        String key = "rastreio-" + UUID.randomUUID();
+        UUID traced = UUID.randomUUID();
+        UUID forged = UUID.randomUUID();
+        for (Object[] row : List.of(new Object[] {traced, traceparent}, new Object[] {forged, "00-xyz\r\nX-Injetado: 1"})) {
+            jdbc.sql("""
+                    INSERT INTO outbox_events (event_id, event_type, aggregate_id, partition_key, payload, created_at, traceparent)
+                    VALUES (:id, 'Rastreio', :id, :key, '{}'::jsonb, now(), :traceparent)
+                    """)
+                .param("id", row[0]).param("key", key).param("traceparent", row[1])
+                .update();
+        }
+
+        Map<String, String> headers = new java.util.HashMap<>();
+        try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(Map.of(
+                ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, kafka.getBootstrapServers(),
+                ConsumerConfig.GROUP_ID_CONFIG, "it-" + UUID.randomUUID(),
+                ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest",
+                ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class,
+                ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class))) {
+            consumer.subscribe(List.of("ledger.transfers"));
+            long until = System.nanoTime() + Duration.ofSeconds(45).toNanos();
+            while (headers.size() < 2 && System.nanoTime() < until) {
+                for (ConsumerRecord<String, String> record : consumer.poll(Duration.ofMillis(500))) {
+                    if (key.equals(record.key())) {
+                        String eventId = new String(record.headers().lastHeader("event-id").value(), StandardCharsets.UTF_8);
+                        var header = record.headers().lastHeader("traceparent");
+                        headers.put(eventId, header == null ? "" : new String(header.value(), StandardCharsets.UTF_8));
+                    }
+                }
+            }
+        }
+        assertThat(headers).containsEntry(traced.toString(), traceparent).containsEntry(forged.toString(), "");
+    }
+
+    @Test
     void poisonEventIsMarkedFailedAfterMaxAttemptsAndDoesNotBlockTheQueue() {
         // Evento maior que o limite do produtor (1 MB): o Kafka recusa sempre, de forma definitiva.
         UUID poisonId = UUID.randomUUID();

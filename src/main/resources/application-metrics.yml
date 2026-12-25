@@ -1,0 +1,10 @@
+# Profile metrics (SPRING_PROFILES_ACTIVE=dev,metrics, por exemplo): o actuator sai da porta da API e vai para
+# uma porta de gestão interna, com /actuator/prometheus. Sem este profile, /metrics não existe em lugar nenhum.
+# Não publique esta porta para a internet: ela não pede chave de API. /livez e /readyz continuam na porta da API.
+management:
+  server:
+    port: ${METRICS_PORT:9464}
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus

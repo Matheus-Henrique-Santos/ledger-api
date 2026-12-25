@@ -5,6 +5,7 @@ import com.matheushenrique.ledger.application.LedgerService;
 import com.matheushenrique.ledger.application.LedgerService.TransferResult;
 import com.matheushenrique.ledger.domain.Money;
 import com.matheushenrique.ledger.domain.Transfer;
+import com.matheushenrique.ledger.api.OperationMetrics.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import jakarta.validation.Valid;
@@ -16,6 +17,8 @@ import jakarta.validation.constraints.Size;
 import java.net.URI;
 import java.time.Instant;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -44,10 +47,14 @@ class TransferController {
         }
     }
 
-    private final LedgerService ledger;
+    private static final Logger log = LoggerFactory.getLogger(TransferController.class);
 
-    TransferController(LedgerService ledger) {
+    private final LedgerService ledger;
+    private final OperationMetrics metrics;
+
+    TransferController(LedgerService ledger, OperationMetrics metrics) {
         this.ledger = ledger;
+        this.metrics = metrics;
     }
 
     /** Pedido repetido com a mesma chave devolve 200 com a transferência original e Idempotent-Replayed: true. */
@@ -60,9 +67,12 @@ class TransferController {
                                                   example = "pix-2026-12-06-0001")
                                               @RequestHeader("Idempotency-Key") String idempotencyKey,
                                               @Valid @RequestBody TransferRequest request) {
-        TransferResult result = ledger.transfer(caller, idempotencyKey, request.fromAccountId(), request.toAccountId(),
-            Money.ofCents(request.amountCents()), request.description());
+        TransferResult result = metrics.record(Operation.TRANSFER, () -> ledger.transfer(caller, idempotencyKey,
+            request.fromAccountId(), request.toAccountId(), Money.ofCents(request.amountCents()), request.description()),
+            TransferResult::replayed);
         Transfer transfer = result.transfer();
+        // Só ids: o log leva trace_id/span_id do pedido e liga a transferência ao rastreio de quem chamou.
+        log.info("transferência {} {}", transfer.id(), result.replayed() ? "repetida (idempotente)" : "registrada");
         return ResponseEntity.status(result.replayed() ? HttpStatus.OK : HttpStatus.CREATED)
             .location(URI.create("/v1/transfers/" + transfer.id()))
             .header("Idempotent-Replayed", Boolean.toString(result.replayed()))
